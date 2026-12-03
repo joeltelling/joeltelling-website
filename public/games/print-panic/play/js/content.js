@@ -1,0 +1,65 @@
+/* Print Panic: all the words. Add jokes freely. */
+(function (g) {
+  'use strict';
+  const PP = (g.PP = g.PP || {});
+
+  // The calm instructor who explains each move the first time you meet it.
+  const MOVES = {
+    poke: { name: 'THE POKE', how: 'Tap the screen.', lore: 'Extend one finger. Any finger. We are not picky. Jab with quiet confidence.' },
+    flick: { name: 'THE FLICK', how: 'Swipe through things.', lore: 'Imagine a crumb on your shirt. Now imagine the crumb owes you money.' },
+    drag: { name: 'THE DRAG', how: 'Press and slide, anywhere.', lore: 'Place your thumb gently. Slide it like you are returning a library book at 2 a.m.' },
+    yank: { name: 'THE YANK', how: 'Pull down, then let go.', lore: 'Grip an invisible steel sheet. Bend it. Believe in it. Release at the perfect moment.' },
+    scrub: { name: 'THE SCRUB', how: 'Rub back and forth.', lore: 'Think of every greasy fingerprint you have ever left. Atone.' },
+    twirl: { name: 'THE TWIRL', how: 'Draw circles.', lore: 'Stir a tiny, invisible soup. The soup is mechanical. The soup must be level.' },
+    squeeze: { name: 'THE SQUEEZE', how: 'Hold. Then let go in time.', lore: 'Press and hold, as if keeping a lid on a bad idea. Know when to walk away.' },
+    shake: { name: 'THE SHAKE', how: 'Shake your phone, or rub like mad.', lore: 'Hold your phone firmly. FIRMLY. We will not be buying you a new one.' },
+  };
+
+  const QUIPS = {
+    load: { win: ['Mmm. Spaghetti. I mean filament.', 'Click. Whirr. Bliss.', 'It went in first try. Suspicious.'], lose: ['The extruder is chewing air.', 'Filament: 1. You: 0.', 'You fed the table.'] },
+    supports: { win: ['Smooth as a peeled egg.', 'Only lost a little skin!', 'The supports never saw it coming.'], lose: ['The supports are family now.', 'That was structural. Emotionally.', 'It still looks like a scaffolding accident.'] },
+    pop: { win: ['POP! Chef\'s kiss.', 'Airborne and loving it.', 'The satisfying one. Savor it.'], lose: ['Welded to the plate. Forever.', 'Your print has left the atmosphere.', 'Time to get the scary scraper.'] },
+    level: { win: ['Level! Frame this moment.', 'The paper drags just right.', 'Bedward weeps with joy.'], lose: ['Printing in mid-air. Bold.', 'The nozzle is ploughing the bed.', 'It was level yesterday!'] },
+    unclog: { win: ['SPLORT! Beautiful.', 'Flow restored. Dignity pending.', 'Acupuncture works.'], lose: ['Still constipated.', 'You stabbed everything but the hole.', 'The clog has tenure.'] },
+    scrub: { win: ['So clean you could print on it.', 'Sparkle! Adhesion! Hope!', 'Who touched it? We know it was you.'], lose: ['Still smells like pizza.', 'That corner is going to lift.', 'Greasy. Tragically greasy.'] },
+    spaghetti: { win: ['Saved 300g of noodles.', 'Reflexes of a paranoid parent.', 'Crisis averted!'], lose: ['Dinner is served.', 'It printed a whole wig.', 'Al dente.'], early: ['You cancelled a PERFECT print!', 'It was fine! IT WAS FINE!'] },
+    strings: { win: ['De-cobwebbed.', 'Crisp. Clean. Barbershop.', 'The spider is unemployed.'], lose: ['Congrats on your haunted house.', 'Dry your filament, they said.', 'So. Much. Hair.'] },
+    preheat: { win: ['Toasty perfection.', 'Goldilocks would approve.', 'Heat creep who?'], lose: ['Cold extrusion. Cold, cold shame.', 'It is on fire. Cool. Cool cool.', 'Smells like melting decisions.'] },
+    dry: { win: ['Crispy dry!', 'No more popping noises.', 'The spool feels ten years younger.'], lose: ['Still a sponge.', 'Snap, crackle, string.', 'It needs a towel and therapy.'] },
+    cat: { win: ['The cat will remember this.', 'Print defended!', 'Not today, Sir Knocksalot.'], lose: ['It looked you in the eye while doing it.', 'Gravity test: passed.', 'The cat has opinions about your vase.'] },
+    color: { win: ['Excellent taste.', 'Bedward is fabulous.', 'Exactly the shade of panic requested.'], lose: ['"I SAID what I said."', 'Bedward is not mad, just disappointed.', 'That one clashes with everything.'] },
+    rewind: { win: ['No tangles. A miracle.', 'Spool tamed.', 'Wound tighter than your schedule.'], lose: ['A bird has moved into it.', 'Knot a chance.', 'That is a macrame project now.'] },
+    firstlayer: { win: ['THAT FIRST LAYER. Look at it.', 'Art. Pure art.', 'Strangers online will upvote this.'], lose: ['Abstract. Very abstract.', 'The first layer is a suggestion now.', 'Back to the glue stick.'] },
+    monster: { win: ['The monster has been al-dented.', 'Your Benchy lives!', 'Marinara in peace.'], lose: ['It took the boat.', 'You are one with the noodle.', 'Bon appetit, monster.'] },
+  };
+
+  const BOSS_INTRO = {
+    firstlayer: 'THE FIRST LAYER',
+    monster: 'THE SPAGHETTI MONSTER',
+  };
+
+  const RANKS = [
+    [0, 'Unboxer'],
+    [4, 'Benchy Botcher'],
+    [8, 'Spaghetti Chef'],
+    [13, 'Glue Stick Enjoyer'],
+    [18, 'Support Wrangler'],
+    [25, 'Layer Whisperer'],
+    [33, 'Nozzle Wizard'],
+    [45, 'THE PRINTFATHER'],
+  ];
+  const rankFor = (score) => RANKS.filter((r) => score >= r[0]).pop()[1];
+
+  const OVER_LINES = [
+    'Bedward needs a lie down.',
+    'Have you tried turning your thumbs off and on again?',
+    'Out of spools. Out of excuses.',
+    'The print farm has revoked your key card.',
+    'Somewhere, a forum post is being written about you.',
+    '97% complete. Emotionally.',
+  ];
+
+  const FASTER = ['FEED RATE UP!', 'SPEEDY BOI!', 'SILENT MODE: OFF', 'LUDICROUS MODE!'];
+
+  PP.content = { MOVES, QUIPS, BOSS_INTRO, RANKS, rankFor, OVER_LINES, FASTER };
+})(typeof window !== 'undefined' ? window : globalThis);

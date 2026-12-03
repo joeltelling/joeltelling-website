@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#35197d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="description" content="Tiny printer jobs. Zero patience. So much spaghetti.">
+  <title>Print Panic</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <div id="safe"></div>
+  <button id="pausebtn" class="hidden" aria-label="Pause">II</button>
+
+  <div id="menu" class="overlay">
+    <div class="card">
+      <canvas id="mascot" width="320" height="320" aria-hidden="true"></canvas>
+      <h1>PRINT<br>PANIC</h1>
+      <p class="tag">Tiny printer jobs. Zero patience.<br>So much spaghetti.</p>
+      <button id="play" class="btn big">PLAY</button>
+      <p class="how">Read the <b>big word</b>. Do the <b>thing</b>.<br>Faster. FASTER.</p>
+      <p id="best-menu" class="best"></p>
+      <div class="row">
+        <button id="parts" class="btn small">Parts Bin</button>
+        <button id="snd" class="btn small">Sound: ON</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="bin" class="overlay hidden">
+    <div class="card">
+      <h2>PARTS BIN</h2>
+      <p class="quip">Practice any job. No spools at risk.</p>
+      <div id="bin-level" class="levels">
+        <button data-l="1">Level 1</button>
+        <button data-l="2">Level 2</button>
+        <button data-l="3">Level 3</button>
+      </div>
+      <div id="bin-list" class="grid"></div>
+      <button id="bin-back" class="btn small">Back</button>
+    </div>
+  </div>
+
+  <div id="pause" class="overlay hidden">
+    <div class="card">
+      <h2>PAUSED</h2>
+      <p class="quip">The print is holding its breath.</p>
+      <button id="resume" class="btn big">RESUME</button>
+      <div class="row"><button id="quit" class="btn small">Quit to menu</button></div>
+    </div>
+  </div>
+
+  <div id="over" class="overlay hidden">
+    <div class="card">
+      <h2>PRINT FAILED</h2>
+      <p id="over-quip" class="quip"></p>
+      <div class="score-big"><span id="over-score">0</span></div>
+      <p class="unit">jobs survived</p>
+      <div id="over-new" class="newbest hidden">NEW BEST!</div>
+      <div class="stats">
+        <div><b id="st-round">1</b><span>round</span></div>
+        <div><b id="st-streak">0</b><span>best streak</span></div>
+        <div><b id="st-rate">100%</b><span>feed rate</span></div>
+      </div>
+      <p class="rank">Rank: <b id="over-rank"></b></p>
+      <button id="retry" class="btn big">REPRINT</button>
+      <div class="row">
+        <button id="share" class="btn small">Share</button>
+        <button id="to-menu" class="btn small">Menu</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/core.js"></script>
+  <script src="js/content.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/draw.js"></script>
+  <script src="js/games/prints.js"></script>
+  <script src="js/games/upkeep.js"></script>
+  <script src="js/games/chaos.js"></script>
+  <script src="js/engine.js"></script>
+  <script>
+    // dev only: ?selftest runs bots through every job, ?shot=<name> freezes a frame for screenshots
+    if (/[?&](selftest|shot)\b/.test(location.search)) {
+      var s = document.createElement('script');
+      s.src = 'js/selftest.js';
+      document.body.appendChild(s);
+    }
+  </script>
+</body>
+</html>

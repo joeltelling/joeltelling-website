@@ -1,0 +1,14 @@
+{
+  "name": "Print Panic",
+  "short_name": "Print Panic",
+  "description": "Tiny printer jobs. Zero patience. So much spaghetti.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#35197d",
+  "theme_color": "#35197d",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

@@ -8,6 +8,13 @@ export const metadata: Metadata = {
 
 const games = [
   {
+    slug: "print-panic",
+    name: "Print Panic",
+    tagline: "Rapid-fire microgames about 3D printing. Load the filament, pop the print, bonk the cat.",
+    tags: ["Microgames", "Touch", "Prototype"],
+    accent: "border-accent-purple/30 from-accent-purple/15",
+  },
+  {
     slug: "lock-buster",
     name: "Lock Buster",
     tagline: "Crack as many combination locks as you can before the clock runs out. Built for touch. Contains jokes.",
