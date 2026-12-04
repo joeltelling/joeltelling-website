@@ -13,7 +13,7 @@
 
   // ---------------------------------------------------------------- LOAD IT!
   PP.register({
-    id: 'load', verb: 'LOAD IT!', sub: 'Drag the filament into the hole', move: 'drag', time: 5.5,
+    id: 'load', verb: 'LOAD IT!', sub: 'Drag the filament into the hole', move: 'drag', time: 5.5, floor: 2.3,
     bg: ['#1d9bd1', '#17678f'],
     create(env) {
       const { rng, cx, cy, level: L, tempo } = env;
@@ -21,7 +21,7 @@
       const amp = [0, 62, 88][L - 1];
       const baseX = amp ? cx : cx + rng.range(-65, 65);
       const s = {
-        ex: baseX, holeY: cy + 18, r: [25, 21, 17][L - 1], t: 0, gear: 0, drag: false,
+        ex: baseX, holeY: cy + 18, r: env.tol([25, 21, 17][L - 1], 11), t: 0, gear: 0, drag: false,
         tip: { x: clamp(cx + rng.sign() * rng.range(60, 125), 30, 330), y: cy - 105 },
         phase: rng() * TAU, spd: (1.5 + L * 0.25) * (0.7 + 0.3 * tempo),
       };
@@ -102,7 +102,7 @@
     [-104, -112, -56, -148], [104, -118, 56, -150], [-28, -152, -48, -208], [30, -152, 52, -206],
   ];
   PP.register({
-    id: 'supports', verb: 'DE-SUPPORT!', sub: (L) => (L >= 3 ? 'Flick the supports. NOT the pink heart!' : 'Flick off every white support'), move: 'flick', time: 5,
+    id: 'supports', verb: 'DE-SUPPORT!', sub: (L) => (L >= 3 ? 'Flick the supports. NOT the pink heart!' : 'Flick off every white support'), move: 'flick', time: 5, floor: 2.3,
     bg: ['#8a4fd6', '#542b9a'],
     create(env) {
       const { rng, cx, cy, level: L } = env;
@@ -194,14 +194,23 @@
   });
 
   // ----------------------------------------------------------------- POP IT!
+  // Shrink or grow a bend zone with the difficulty. A zone with no orbit above it keeps none.
+  function sweetSpot([lo, hi], env) {
+    const top = Math.min(1, hi);
+    const width = env.tol(top - lo, 0.12);
+    if (hi > 1) return [Math.max(0.45, 1 - width), 1.01];
+    const mid = (lo + top) / 2;
+    return [mid - width / 2, Math.min(0.97, mid + width / 2)];
+  }
+
   PP.register({
-    id: 'pop', verb: 'POP IT!', sub: (L) => (L >= 2 ? 'Pull down, let go in the GREEN. Not further!' : 'Pull down into the GREEN, then let go'), move: 'yank', time: 5.5,
+    id: 'pop', verb: 'POP IT!', sub: (L) => (L >= 2 ? 'Pull down, let go in the GREEN. Not further!' : 'Pull down into the GREEN, then let go'), move: 'yank', time: 5.5, floor: 2,
     bg: ['#f2762e', '#b53f2a'],
     create(env) {
       const { rng, cx, cy, level: L } = env;
       const kind = rng.pick(D.MODEL_KINDS);
       const color = rng.pick([C.teal, C.green, C.yellow, C.purple, C.pink]);
-      const zone = [[0.65, 1.01], [0.6, 0.88], [0.67, 0.86]][L - 1];
+      const zone = sweetSpot([[0.65, 1.01], [0.6, 0.88], [0.67, 0.86]][L - 1], env);
       const s = { t: 0, bend: 0, held: false, zone, wob: 0, py: 0, vy: 0, rot: 0, vr: 0, flying: false, full: 150, inZone: false };
       const plateY = cy + 85;
       return {
@@ -279,7 +288,7 @@
 
   // ------------------------------------------------------------------- SNIP!
   PP.register({
-    id: 'strings', verb: 'SNIP!', sub: 'Slash away all the stringing', move: 'flick', time: 4.8,
+    id: 'strings', verb: 'SNIP!', sub: 'Slash away all the stringing', move: 'flick', time: 4.8, floor: 2.3,
     bg: ['#23a88f', '#146254'],
     create(env) {
       const { rng, cx, cy, level: L } = env;

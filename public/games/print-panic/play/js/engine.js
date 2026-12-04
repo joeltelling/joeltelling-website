@@ -4,6 +4,7 @@
   const PP = window.PP;
   const { core, draw: D, audio, content, games } = PP;
   const { clamp, lerp, TAU, CONFIG } = core;
+  const twists = PP.twists;
   const C = D.COL;
 
   const $ = (id) => document.getElementById(id);
@@ -35,11 +36,67 @@
     parts: [], pops: [], shake: 0, flash: 0, tickT: 0,
     H: 640, scale: 1, offX: 0, offY: 0, vw: 360, vh: 640, dpr: 1,
     pointers: new Map(),
-    best: load('pp.best', 0),
+    diff: core.diffOf(load('pp.diff', 'normal')).key,
+    best: 0, // best score on the chosen difficulty (see loadBest)
+    met: load('pp.twists', {}), // twists seen before
+    fx: [], // twists on the current job: [{ id, def, state }]
+    binTwists: false,
     seen: load('pp.moves', {}), // move cards already shown
     beaten: load('pp.won', {}), // jobs beaten at least once (the ghost finger stops helping)
     binLevel: 1,
   };
+
+  const bestKey = () => 'pp.best.' + S.diff;
+  function loadBest() { S.best = load(bestKey(), 0); }
+  const tierName = () => core.diffOf(S.diff).name;
+
+  function setDifficulty(key) {
+    if (core.DIFFICULTY_KEYS.indexOf(key) < 0) return;
+    S.diff = key;
+    save('pp.diff', key);
+    renderMenu();
+  }
+
+  function renderMenu() {
+    loadBest();
+    document.querySelectorAll('#diff button').forEach((b) => {
+      const sel = b.dataset.d === S.diff;
+      b.classList.toggle('sel', sel);
+      b.setAttribute('aria-checked', sel ? 'true' : 'false');
+    });
+    $('diff-tag').textContent = content.DIFFICULTY_TAGS[S.diff];
+    $('best-menu').textContent = S.best ? 'Best on ' + tierName() + ': ' + S.best + ' jobs (' + content.rankFor(S.best) + ')' : '';
+    $('snd').textContent = 'Sound: ' + (audio.isMuted() ? 'OFF' : 'ON');
+  }
+
+  // ---- the bent view --------------------------------------------------------
+  // Twists rotate, shrink and slide the play area. Drawing and touches share this one transform.
+  function view() {
+    const v = { rot: 0, scale: 1, tx: 0, ty: 0, px: W / 2, py: S.env ? S.env.cy : 0 };
+    if (!S.env || (S.mode !== 'play' && S.mode !== 'result')) return v;
+    const done = S.mode === 'result';
+    const t = done ? S.env.resultAt : S.st;
+    const k = done ? 1 - clamp(S.env.since() / 0.25, 0, 1) : 1; // straighten up to admire the result
+    S.fx.forEach((f) => {
+      if (!f.def.view) return;
+      const q = f.def.view(t, f.state);
+      v.rot += (q.rot || 0) * k;
+      v.scale *= 1 + ((q.scale || 1) - 1) * k;
+      v.tx += (q.tx || 0) * k;
+      v.ty += (q.ty || 0) * k;
+    });
+    return v;
+  }
+  function toScreen(x, y) {
+    const v = view(), c = Math.cos(v.rot) * v.scale, s = Math.sin(v.rot) * v.scale;
+    const dx = x - v.px, dy = y - v.py;
+    return [v.px + v.tx + dx * c - dy * s, v.py + v.ty + dx * s + dy * c];
+  }
+  function toGame(x, y) {
+    const v = view(), c = Math.cos(v.rot) / v.scale, s = Math.sin(v.rot) / v.scale;
+    const dx = x - v.px - v.tx, dy = y - v.py - v.ty;
+    return [v.px + dx * c + dy * s, v.py - dx * s + dy * c];
+  }
 
   // ---- layout ---------------------------------------------------------------
   function fit() {
@@ -102,8 +159,8 @@
     S.paused = false;
     S.run = S.practice = S.micro = S.env = null;
     audio.stopMusic();
-    $('best-menu').textContent = S.best ? 'Best: ' + S.best + ' jobs (' + content.rankFor(S.best) + ')' : '';
-    $('snd').textContent = 'Sound: ' + (audio.isMuted() ? 'OFF' : 'ON');
+    S.fx = [];
+    renderMenu();
     show('menu');
     fit();
   }
@@ -115,13 +172,15 @@
     S.micro = S.env = S.plan = null;
     S.parts = [];
     S.pops = [];
+    S.fx = [];
     S.pointers.clear();
   }
 
   function startRun(seed) {
     reset();
     S.practice = null;
-    S.run = core.createRun(seed != null ? seed : params.get('seed') || ((Math.random() * 4294967296) >>> 0));
+    S.run = core.createRun(seed != null ? seed : params.get('seed') || ((Math.random() * 4294967296) >>> 0), S.diff);
+    loadBest();
     enterInter(true);
     show(null);
   }
@@ -138,8 +197,11 @@
     if (S.run) return S.run.next();
     const p = S.practice, def = games[p.id];
     p.n++;
-    return { n: p.n, id: p.id, boss: !!def.boss, level: Math.min(CONFIG.maxLevel, p.start + Math.floor(p.wins / 2)), tempo: Math.min(1.5, 1 + p.wins * 0.05), events: [], round: 0 };
+    const mods = S.binTwists && !def.boss ? core.pickTwists(core.makeRng((Math.random() * 4294967296) >>> 0), p.id, 1, p.last || []) : [];
+    p.last = mods;
+    return { n: p.n, id: p.id, boss: !!def.boss, level: Math.min(CONFIG.maxLevel, p.start + Math.floor(p.wins / 2)), tempo: Math.min(1.5, 1 + p.wins * 0.05), events: [], news: [], round: 0, overclock: 0, heat: 0, diff: 'normal', cost: 1, twists: mods };
   }
+  const isNewTwist = (plan) => plan.twists.some((id) => !S.met[id]);
 
   function enterInter(first) {
     S.mode = 'inter';
@@ -148,6 +210,7 @@
     S.micro = null;
     S.parts = [];
     S.pops = [];
+    S.fx = [];
     S.dying = !!(S.run && S.run.lives <= 0);
     if (S.dying) {
       S.plan = null;
@@ -155,8 +218,9 @@
       audio.stopMusic();
     } else {
       S.plan = planNext();
-      S.interDur = (first ? 1.5 : 1.85) / Math.sqrt(S.plan.tempo) + (S.plan.events.length ? 1.05 : 0);
-      audio.music(S.plan.tempo, S.plan.boss);
+      const p = S.plan;
+      S.interDur = (first ? 1.5 : 1.85) / Math.sqrt(p.tempo) + (p.events.length ? 1.05 : 0) + (p.news.length ? 0.9 : 0) + (isNewTwist(p) ? 1.2 : p.twists.length ? 0.35 : 0);
+      audio.music(p.tempo, p.boss);
     }
     fit();
   }
@@ -184,11 +248,15 @@
     const H = S.H;
     const top = 142, bottom = H - 72;
     const base = seed != null ? seed : S.run ? (S.run.rng() * 4294967296) >>> 0 : (Math.random() * 4294967296) >>> 0;
+    const tight = core.tolScale(plan.heat, plan.diff), quick = core.timeScale(plan.heat, plan.diff);
     const env = {
       rng: core.makeRng(base),
       level: plan.level, tempo: plan.tempo,
       W, H, top, bottom, cx: W / 2, cy: (top + bottom) / 2,
-      limit: core.timeLimit(def, plan.tempo),
+      // sweet spots and reaction windows shrink with the tier and the heat; callers set the human floor
+      tol: (v, min) => Math.max(min || 0, v * tight),
+      react: (v, min) => Math.max(min || 0, v * quick),
+      limit: core.timeLimit(def, plan.tempo, quick) * (def.survive ? 1 : 1 + CONFIG.twistGrace * plan.twists.length),
       result: null, resultAt: 0,
       since: () => (env.result ? S.st - env.resultAt : 0),
       win: () => finish(env, true),
@@ -205,6 +273,12 @@
     S.parts = [];
     S.pops = [];
     S.micro = def.create(env);
+    const frng = core.makeRng((base ^ 0x5f3759df) >>> 0);
+    S.fx = plan.twists.map((id) => ({ id, def: twists[id], state: twists[id].create ? twists[id].create(env, frng) : {} }));
+    if (plan.twists.length) {
+      plan.twists.forEach((id) => { S.met[id] = true; });
+      save('pp.twists', S.met);
+    }
     S.mode = 'play';
     audio.play(def.boss ? 'boss' : 'tap');
     audio.music(plan.tempo, def.boss);
@@ -218,14 +292,14 @@
     S.mode = 'result';
     const q = content.QUIPS[S.plan.id];
     const caption = pickAny((!won && reason && q[reason]) || q[won ? 'win' : 'lose']);
-    let refund = false;
-    if (S.run) refund = S.run.resolve(S.plan, won);
+    let out = { lost: 0, refund: false, denied: false };
+    if (S.run) out = S.run.resolve(S.plan, won);
     else if (won) S.practice.wins++;
     if (won && !S.beaten[S.plan.id]) {
       S.beaten[S.plan.id] = true;
       save('pp.won', S.beaten);
     }
-    S.last = { won, caption, refund, lostLife: !won && !!S.run };
+    S.last = { won, caption, refund: out.refund, denied: out.denied, lost: out.lost };
     audio.play(won ? 'win' : 'lose');
     if (!won) {
       S.flash = 1;
@@ -244,17 +318,19 @@
     S.micro = null;
     audio.stopMusic();
     audio.play('over');
+    S.fx = [];
     const isBest = r.score > S.best;
     if (isBest) {
       S.best = r.score;
-      save('pp.best', S.best);
+      save(bestKey(), S.best);
     }
+    $('over-tier').textContent = tierName();
     $('over-quip').textContent = pickAny(content.OVER_LINES);
     $('over-score').textContent = r.score;
     $('over-new').classList.toggle('hidden', !isBest);
     $('st-round').textContent = r.round + 1;
     $('st-streak').textContent = r.bestStreak;
-    $('st-rate').textContent = Math.round(core.tempoFor(r.speedUps) * 100) + '%';
+    $('st-rate').textContent = Math.round(core.tempoFor(r.speedUps, r.diff) * 100) + '%';
     $('over-rank').textContent = content.rankFor(r.score);
     $('share').textContent = 'Share';
     show('over');
@@ -299,6 +375,7 @@
       S.st += dt;
     } else if (S.mode === 'play') {
       S.st += dt;
+      S.fx.forEach((f) => { if (f.def.update) f.def.update(dt, f.state, S.env); });
       S.micro.update(dt);
       if (S.mode !== 'play') return;
       const left = S.env.limit - S.st;
@@ -337,7 +414,7 @@
   }
 
   function lives(c, x, y, r, gap, n, faces) {
-    for (let i = 0; i < CONFIG.lives; i++) {
+    for (let i = 0; i < S.run.maxLives; i++) {
       const lx = x + i * gap;
       if (i < n) D.spool(c, lx, y + (faces ? Math.sin(S.t * 7 + i) * 3 : 0), r, C.orange, faces ? Math.sin(S.t * 3 + i) * 0.3 : 0, faces ? (S.last && !S.last.won ? 'sad' : 'happy') : undefined);
       else D.circ(c, lx, y, r * 0.8, 'rgba(0,0,0,0.28)', 2);
@@ -391,9 +468,23 @@
     const env = S.env, def = S.def, H = env.H;
     backdrop(def.bg[0], def.bg[1], S.t * 0.12);
     begin();
+    const v = view();
+    ctx.save();
+    ctx.translate(v.px + v.tx, v.py + v.ty);
+    ctx.rotate(v.rot);
+    ctx.scale(v.scale, v.scale);
+    ctx.translate(-v.px, -v.py);
     S.micro.draw(ctx);
     if (S.mode === 'play' && !S.beaten[def.id] && S.st > 0.4 && !S.pointers.size) drawGhost(S.micro.ghost && S.micro.ghost());
     drawParts();
+    ctx.restore();
+    const veil = S.mode === 'play' ? 1 : 1 - clamp(env.since() / 0.25, 0, 1);
+    if (veil > 0) {
+      ctx.save();
+      ctx.globalAlpha = veil;
+      S.fx.forEach((f) => { if (f.def.draw) f.def.draw(ctx, f.state, env, S.mode === 'play' ? S.st : env.resultAt); });
+      ctx.restore();
+    }
     // HUD
     if (S.run) {
       lives(ctx, 22, 24, 12, 29, S.run.lives);
@@ -414,6 +505,7 @@
       D.text(ctx, S.last.caption, W / 2, 120, 18, '#fff', { maxW: 346 });
     }
     drawFuse(env, H);
+    if (S.fx.length) D.text(ctx, 'TWIST: ' + S.fx.map((f) => content.TWISTS[f.id].name).join(' + '), W / 2, H - 7, 12, C.yellow, { maxW: 340, lw: 3.5 });
   }
 
   function drawFuse(env, H) {
@@ -444,15 +536,20 @@
     if (last) D.wrap(ctx, last.caption, W / 2, H * 0.4 + 124, 320, 23, 19, '#fff');
     else D.wrap(ctx, S.run ? 'Bedward needs help. Immediately.' : 'Practice makes plastic.', W / 2, H * 0.4 + 124, 320, 23, 19, '#fff');
     if (S.run) {
-      lives(ctx, W / 2 - 99, H * 0.685, 25, 66, S.run.lives, true);
-      if (last && last.lostLife && S.st < 0.9) {
-        const x = W / 2 - 99 + S.run.lives * 66;
-        ctx.save();
-        ctx.globalAlpha = 1 - S.st / 0.9;
-        D.spool(ctx, x + S.st * 40, H * 0.685 + S.st * S.st * 220, 25, C.orange, S.st * 9, 'dead');
-        ctx.restore();
+      const x0 = W / 2 - (S.run.maxLives - 1) * 33, ly = H * 0.685;
+      lives(ctx, x0, ly, 25, 66, S.run.lives, true);
+      if (last && last.lost && S.st < 0.9) {
+        for (let i = 0; i < last.lost; i++) {
+          ctx.save();
+          ctx.globalAlpha = 1 - S.st / 0.9;
+          D.spool(ctx, x0 + (S.run.lives + i) * 66 + S.st * (40 + i * 30), ly + S.st * S.st * 220, 25, C.orange, S.st * (9 + i * 4), 'dead');
+          ctx.restore();
+        }
       }
-      if (last && last.refund) D.text(ctx, '+1 SPOOL!', W / 2, H * 0.685 - 44, 26, C.yellow, { scale: 1 + Math.sin(S.t * 10) * 0.07 });
+      const pulse = { scale: 1 + Math.sin(S.t * 10) * 0.04, maxW: 330 };
+      if (last && last.refund) D.text(ctx, '+1 SPOOL!', W / 2, ly + 40, 22, C.yellow, pulse);
+      else if (last && last.denied) D.text(ctx, 'NOT FLAWLESS. NO REFUND.', W / 2, ly + 40, 16, C.cream, pulse);
+      else if (plan && plan.cost > 1) D.text(ctx, 'FAIL THE NEXT ONE: -' + plan.cost + ' SPOOLS!', W / 2, ly + 40, 16, C.yellow, pulse);
     }
     if (!plan) {
       D.text(ctx, 'PRINT FAILED', W / 2, H - 80, 40, C.yellow, { rot: -0.05 });
@@ -463,14 +560,35 @@
     D.wrap(ctx, move.name, 232, H - 74, 190, 28, 26, C.yellow);
     D.moveIcon(ctx, def.move, 72, H - 52, 0.55, S.t);
     D.text(ctx, move.how, 232, H - 40, 13, '#fff', { maxW: 225, lw: 3.5 });
-    if (S.st > 0.4 && plan.events.length) {
-      const k = clamp((S.st - 0.4) / 0.2, 0, 1);
+    if (S.st <= 0.4) return;
+    const k = clamp((S.st - 0.4) / 0.2, 0, 1);
+    let y = 108;
+    if (plan.events.length) {
       const e = plan.events;
       const boss = e.indexOf('boss') >= 0;
-      const title = boss ? 'BOSS PRINT!' : e.indexOf('level') >= 0 ? 'LEVEL ' + plan.level + '!' : content.FASTER[(S.run.speedUps - 1) % content.FASTER.length];
-      D.box(ctx, -30, 108, 420, boss ? 80 : 56, 4, boss ? C.red : C.ink, 5);
-      D.text(ctx, title, W / 2 + (1 - k) * 400, 136, 36, C.yellow, { rot: -0.02, maxW: 340 });
-      if (boss) D.text(ctx, content.BOSS_INTRO[plan.id], W / 2 - (1 - k) * 400, 170, 20, '#fff', { maxW: 340 });
+      const title = boss ? 'BOSS PRINT!'
+        : e.indexOf('level') >= 0 ? 'LEVEL ' + plan.level + '!'
+          : e.indexOf('overclock') >= 0 ? 'OVERCLOCK ' + plan.overclock + '!'
+            : e.indexOf('round') >= 0 ? 'ROUND ' + (plan.round + 1) + '!'
+              : content.FASTER[(S.run.speedUps - 1) % content.FASTER.length];
+      const lines = boss ? [content.BOSS_INTRO[plan.id]] : plan.news.map((n) => content.STAKES[n]);
+      const h = 56 + lines.length * 24;
+      D.box(ctx, -30, y, 420, h, 4, boss ? C.red : C.ink, 5);
+      D.text(ctx, title, W / 2 + (1 - k) * 400, y + 28, 36, C.yellow, { rot: -0.02, maxW: 340 });
+      lines.forEach((l, i) => D.text(ctx, l, W / 2 - (1 - k) * 400, y + 60 + i * 24, boss ? 20 : 16, '#fff', { maxW: 340 }));
+      y += h + 10;
+    }
+    if (plan.twists.length) {
+      const fresh = isNewTwist(plan);
+      const rows = plan.twists.map((id) => content.TWISTS[id]);
+      const rowH = fresh ? 42 : 24;
+      D.box(ctx, -30, y, 420, 30 + rows.length * rowH, 4, '#c2267a', 5);
+      D.text(ctx, fresh ? 'NEW TWIST!' : 'TWIST!', W / 2 - (1 - k) * 400, y + 15, 14, C.cream);
+      rows.forEach((r, i) => {
+        const ry = y + 38 + i * rowH;
+        D.text(ctx, r.name, W / 2 + (1 - k) * 400, ry, 21, C.yellow, { maxW: 340 });
+        if (fresh) D.text(ctx, r.how, W / 2 + (1 - k) * 400, ry + 20, 13, '#fff', { maxW: 340, lw: 3.5 });
+      });
     }
   }
 
@@ -523,13 +641,20 @@
     if (type === 'down') {
       const q = { x, y, sx: x, sy: y, micro: S.mode === 'play' ? S.micro : null };
       S.pointers.set(id, q);
-      if (S.mode === 'form' && S.st > 0.6) confirmForm();
-      else if (q.micro && q.micro.down) q.micro.down({ x, y, px: x, py: y, dx: 0, dy: 0, sx: x, sy: y });
+      if (S.mode === 'form' && S.st > 0.6) return confirmForm();
+      if (!q.micro) return;
+      // a twist sitting on top of the job gets first claim on the touch
+      if (S.fx.some((f) => f.def.down && f.def.down(x, y, f.state, S.env))) q.micro = null;
+      else if (q.micro.down) {
+        const [gx, gy] = toGame(x, y);
+        q.micro.down({ x: gx, y: gy, px: gx, py: gy, dx: 0, dy: 0, sx: gx, sy: gy });
+      }
       return;
     }
     const q = S.pointers.get(id);
     if (!q) return;
-    const p = { x, y, px: q.x, py: q.y, dx: x - q.x, dy: y - q.y, sx: q.sx, sy: q.sy };
+    const [gx, gy] = toGame(x, y), [px, py] = toGame(q.x, q.y), [sx, sy] = toGame(q.sx, q.sy);
+    const p = { x: gx, y: gy, px, py, dx: gx - px, dy: gy - py, sx, sy };
     q.x = x;
     q.y = y;
     const live = q.micro && q.micro === S.micro && S.mode === 'play';
@@ -613,12 +738,16 @@
       list.appendChild(b);
     });
     document.querySelectorAll('#bin-level button').forEach((b) => b.classList.toggle('sel', +b.dataset.l === S.binLevel));
+    $('bin-twist').classList.toggle('sel', S.binTwists);
+    $('bin-twist').textContent = 'Twists: ' + (S.binTwists ? 'ON' : 'OFF');
   }
 
   function wire() {
     $('play').addEventListener('click', () => { audio.resume(); enableMotion(); startRun(); });
     $('parts').addEventListener('click', () => { audio.resume(); buildBin(); show('bin'); });
     $('bin-back').addEventListener('click', toMenu);
+    $('bin-twist').addEventListener('click', () => { S.binTwists = !S.binTwists; buildBin(); });
+    document.querySelectorAll('#diff button').forEach((b) => b.addEventListener('click', () => setDifficulty(b.dataset.d)));
     document.querySelectorAll('#bin-level button').forEach((b) => b.addEventListener('click', () => { S.binLevel = +b.dataset.l; buildBin(); }));
     $('snd').addEventListener('click', () => {
       audio.resume();
@@ -630,7 +759,7 @@
     $('retry').addEventListener('click', () => { if (armed()) { audio.resume(); startRun(); } });
     $('to-menu').addEventListener('click', () => { if (armed()) toMenu(); });
     $('share').addEventListener('click', () => {
-      const msg = 'PRINT PANIC: I survived ' + S.run.score + ' jobs (' + content.rankFor(S.run.score) + '). Can your thumbs do better?';
+      const msg = 'PRINT PANIC: I survived ' + S.run.score + ' jobs on ' + tierName() + ' (' + content.rankFor(S.run.score) + '). Can your thumbs do better?';
       const url = location.origin + location.pathname;
       if (navigator.share) navigator.share({ text: msg, url }).catch(() => {});
       else if (navigator.clipboard) navigator.clipboard.writeText(msg + ' ' + url).then(() => { $('share').textContent = 'Copied!'; }).catch(() => {});
@@ -643,7 +772,7 @@
     window.addEventListener('orientationchange', () => setTimeout(fit, 250));
   }
 
-  PP.engine = { S, MANUAL, step, render, fit, pointer, shake, startRun, startPractice, startMicro, enterInter, toMenu, setPaused, buildBin, show, gameOver };
+  PP.engine = { S, MANUAL, step, render, fit, pointer, shake, startRun, startPractice, startMicro, enterInter, toMenu, setPaused, buildBin, show, gameOver, setDifficulty, toScreen, toGame };
 
   wire();
   toMenu();

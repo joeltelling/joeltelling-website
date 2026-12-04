@@ -61,5 +61,29 @@
 
   const FASTER = ['FEED RATE UP!', 'SPEEDY BOI!', 'SILENT MODE: OFF', 'LUDICROUS MODE!'];
 
-  PP.content = { MOVES, QUIPS, BOSS_INTRO, RANKS, rankFor, OVER_LINES, FASTER };
+  // Shown under the difficulty selector on the menu
+  const DIFFICULTY_TAGS = {
+    newb: '5 spools. A gentle feed rate. Bedward believes in you.',
+    normal: '4 spools. It gets mean, then it gets weird.',
+    ultra: '3 spools. Starts fast. Mistakes cost extra. Why.',
+  };
+
+  const TWISTS = {
+    flip: { name: 'UPSIDE DOWN', how: 'Somebody mounted the printer wrong.' },
+    sway: { name: 'BED SLINGER', how: 'The whole bench is rocking.' },
+    spin: { name: 'LOOSE BOLT', how: 'Everything is wobbling in circles.' },
+    tiny: { name: 'MINI PRINTER', how: 'It shrank, and it will not hold still.' },
+    smoke: { name: 'SOMETHING IS BURNING', how: 'Peek through the smoke.' },
+    flicker: { name: 'POWER FLICKER', how: 'Remember where things were.' },
+    paw: { name: 'HELPFUL CAT', how: 'Tap the paw to shove it off.' },
+  };
+
+  // Announced on the round where a penalty rule switches on
+  const STAKES = {
+    flawless: 'Boss spools now need a flawless round',
+    bossDouble: 'Failing a boss now costs 2 spools',
+    allDouble: 'EVERY miss now costs 2 spools',
+  };
+
+  PP.content = { MOVES, QUIPS, BOSS_INTRO, RANKS, rankFor, OVER_LINES, FASTER, DIFFICULTY_TAGS, TWISTS, STAKES };
 })(typeof window !== 'undefined' ? window : globalThis);

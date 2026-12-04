@@ -7,14 +7,86 @@
     W: 360, // logical width; height flexes with the phone
     MIN_H: 600,
     MAX_H: 800,
-    lives: 4,
-    roundSize: 10, // nine microgames, then a boss
-    speedAt: [4, 7], // slots in a round where the feed rate goes up
-    tempoStep: 0.09,
-    maxTempo: 1.8,
+    roundSize: 8, // seven microgames, then a boss
     maxLevel: 3,
     opening: ['load', 'supports', 'pop'],
+    heatTime: 0.28, // share of the fuse and reaction windows that full heat takes away
+    heatTol: 0.3, // share of the sweet spots that full heat takes away
+    twistRamp: 0.012, // extra twist chance per job once twists have started
+    twistGrace: 0.08, // extra fuse per twist on a job
   };
+
+  // ---- difficulty tiers ------------------------------------------------------
+  // Everything a tier can change. "Round" numbers here are 0-based: round 2 starts at job 17.
+  const NORMAL = {
+    key: 'normal',
+    name: 'Normal',
+    lives: 4,
+    speedAt: [3, 5, 7], // slots in a round where the feed rate goes up
+    startSpeedUps: 0,
+    tempoStep: 0.09,
+    maxTempo: 1.8,
+    startLevel: 1,
+    roundsPerLevel: 1,
+    timeMult: 1, // fuse and reaction windows (bigger = more generous)
+    tolMult: 1, // sweet spots (bigger = more generous)
+    heatFrom: 16, // after this job, heat creeps towards 1 and never stops
+    heatSpan: 28, // jobs it takes to cover about two thirds of what is left
+    twistFrom: 12, // first job that can be (and is) twisted
+    twistChance: 0.35,
+    twoFrom: 33, // twisted jobs carry two twists from here
+    threeFrom: 65,
+    // what a mistake costs, by round
+    flawlessFrom: 2, // beating a boss only refunds a spool after a flawless round
+    bossDoubleFrom: 3, // failing a boss costs 2 spools
+    allDoubleFrom: 6, // every failure costs 2 spools
+  };
+  const DIFFICULTY = {
+    newb: Object.assign({}, NORMAL, {
+      key: 'newb',
+      name: 'Newb',
+      lives: 5,
+      speedAt: [4, 7],
+      tempoStep: 0.07,
+      maxTempo: 1.5,
+      roundsPerLevel: 2,
+      timeMult: 1.2,
+      tolMult: 1.25,
+      heatFrom: 40,
+      heatSpan: 60,
+      twistFrom: 25,
+      twistChance: 0.2,
+      twoFrom: Infinity,
+      threeFrom: Infinity,
+      flawlessFrom: 6,
+      bossDoubleFrom: Infinity,
+      allDoubleFrom: Infinity,
+    }),
+    normal: NORMAL,
+    ultra: Object.assign({}, NORMAL, {
+      key: 'ultra',
+      name: 'Ultra-Stress',
+      lives: 3,
+      speedAt: [2, 4, 6],
+      startSpeedUps: 2,
+      tempoStep: 0.1,
+      maxTempo: 1.9,
+      startLevel: 2,
+      timeMult: 0.88,
+      tolMult: 0.85,
+      heatFrom: 8,
+      heatSpan: 24,
+      twistFrom: 5,
+      twistChance: 0.5,
+      twoFrom: 17,
+      threeFrom: 41,
+      flawlessFrom: 0,
+      bossDoubleFrom: 1,
+      allDoubleFrom: 4,
+    }),
+  };
+  const DIFFICULTY_KEYS = ['newb', 'normal', 'ultra'];
+  const diffOf = (key) => DIFFICULTY[key] || NORMAL;
 
   const TAU = Math.PI * 2;
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -91,7 +163,7 @@
     return r;
   }
 
-  // ---- microgame registry ----------------------------------------------------
+  // ---- microgame and twist registries ----------------------------------------
   const games = {};
   const order = [];
   function register(def) {
@@ -101,39 +173,106 @@
   const normalIds = () => order.filter((id) => !games[id].boss);
   const bossIds = () => order.filter((id) => games[id].boss);
 
-  /** Seconds allowed for a job. Bosses keep their full length. */
-  function timeLimit(def, tempo) {
-    return def.boss ? def.time : def.time / Math.pow(tempo, 0.75);
+  const twists = {};
+  const twistOrder = [];
+  function registerTwist(def) {
+    twists[def.id] = def;
+    twistOrder.push(def.id);
+  }
+  const twistFits = (id, jobId) => !games[jobId].boss && (twists[id].skip || []).indexOf(jobId) < 0;
+
+  /** Pick up to `count` twists for a job: never two that hide the screen, fresh ones first. */
+  function pickTwists(rng, jobId, count, avoid) {
+    const pool = rng.shuffle(twistOrder.filter((id) => twistFits(id, jobId)));
+    pool.sort((a, b) => (avoid.indexOf(a) >= 0) - (avoid.indexOf(b) >= 0));
+    const out = [];
+    for (const id of pool) {
+      if (out.length >= count) break;
+      if (twists[id].veil && out.some((o) => twists[o].veil)) continue;
+      out.push(id);
+    }
+    return out;
+  }
+
+  // ---- difficulty curve ------------------------------------------------------
+  function tempoFor(speedUps, diff) {
+    const T = diffOf(diff);
+    return Math.min(T.maxTempo, 1 + T.tempoStep * speedUps);
+  }
+  /** 0 until the tier's heatFrom, then climbs towards 1 forever without getting there. */
+  function heatFor(n, diff) {
+    const T = diffOf(diff);
+    return n <= T.heatFrom ? 0 : 1 - Math.exp(-(n - T.heatFrom) / T.heatSpan);
+  }
+  const timeScale = (heat, diff) => diffOf(diff).timeMult * (1 - CONFIG.heatTime * heat);
+  const tolScale = (heat, diff) => diffOf(diff).tolMult * (1 - CONFIG.heatTol * heat);
+  const levelFor = (round, diff) => {
+    const T = diffOf(diff);
+    return Math.min(CONFIG.maxLevel, T.startLevel + Math.floor(round / T.roundsPerLevel));
+  };
+  /** Spools lost for failing a job in this round. */
+  function missCost(round, boss, diff) {
+    const T = diffOf(diff);
+    return round >= T.allDoubleFrom || (boss && round >= T.bossDoubleFrom) ? 2 : 1;
+  }
+  /** Names of the penalty rules that switch on exactly at this round. */
+  function stakeNews(round, diff) {
+    const T = diffOf(diff);
+    return [['flawless', T.flawlessFrom], ['bossDouble', T.bossDoubleFrom], ['allDouble', T.allDoubleFrom]].filter((r) => r[1] === round && round > 0).map((r) => r[0]);
+  }
+
+  /**
+   * Seconds allowed for a job. `def.floor` stops the fuse getting shorter than hands can manage.
+   * Survival jobs get harder through their own speeds, so their length ignores the tier and heat.
+   */
+  function timeLimit(def, tempo, scale) {
+    const base = def.boss ? def.time : def.time / Math.pow(tempo, 0.75);
+    if (def.survive) return base;
+    return Math.max(def.floor || 0, base * (scale || 1));
   }
 
   // ---- run planner -----------------------------------------------------------
-  function createRun(seed) {
+  function createRun(seed, diff) {
+    const T = diffOf(diff);
     const rng = makeRng(seed);
     const openers = CONFIG.opening.filter((id) => games[id]);
     let bag = rng.shuffle(normalIds().filter((id) => openers.indexOf(id) < 0));
     let last = null;
+    let lastTwists = [];
+    let twisted = false;
 
     const run = {
       rng,
+      diff: T.key,
       n: 0,
-      speedUps: 0,
-      lives: CONFIG.lives,
+      speedUps: T.startSpeedUps,
+      maxLives: T.lives,
+      lives: T.lives,
       score: 0,
       streak: 0,
       bestStreak: 0,
       round: 0,
+      roundMisses: 0,
 
       next() {
         const n = ++run.n;
         const slot = ((n - 1) % CONFIG.roundSize) + 1;
         const round = Math.floor((n - 1) / CONFIG.roundSize);
+        const heat = heatFor(n, T.key);
+        const level = levelFor(round, T.key);
+        const overclock = level === CONFIG.maxLevel ? Math.max(0, round - (CONFIG.maxLevel - T.startLevel) * T.roundsPerLevel) : 0;
         run.round = round;
         const events = [];
-        if (slot === 1 && n > 1) events.push('level');
-        if (CONFIG.speedAt.indexOf(slot) >= 0) {
-          const before = tempoFor(run.speedUps);
+        let news = [];
+        if (slot === 1 && n > 1) {
+          run.roundMisses = 0;
+          events.push(level > levelFor(round - 1, T.key) ? 'level' : overclock ? 'overclock' : 'round');
+          news = stakeNews(round, T.key);
+        }
+        if (T.speedAt.indexOf(slot) >= 0) {
+          const before = tempoFor(run.speedUps, T.key);
           run.speedUps++;
-          if (tempoFor(run.speedUps) > before) events.push('faster');
+          if (tempoFor(run.speedUps, T.key) > before) events.push('faster');
         }
         const boss = slot === CONFIG.roundSize;
         if (boss) events.push('boss');
@@ -142,24 +281,36 @@
         else if (n <= openers.length) id = openers[n - 1];
         else id = draw();
         last = id;
-        return { n, id, boss, round, slot, events, level: Math.min(CONFIG.maxLevel, round + 1), tempo: tempoFor(run.speedUps) };
+
+        let mods = [];
+        if (!boss && n >= T.twistFrom) {
+          const chance = Math.min(0.9, T.twistChance + (n - T.twistFrom) * CONFIG.twistRamp);
+          if (rng() < chance || !twisted) {
+            mods = pickTwists(rng, id, 1 + (n >= T.twoFrom) + (n >= T.threeFrom), lastTwists);
+            if (mods.length) { twisted = true; lastTwists = mods; }
+          }
+        }
+        return { n, id, boss, round, slot, events, news, level, overclock, heat, diff: T.key, tempo: tempoFor(run.speedUps, T.key), cost: missCost(round, boss, T.key), twists: mods };
       },
 
-      /** Record the outcome. Returns true when a boss win refunded a spool. */
+      /** Record the outcome. Returns { lost, refund, denied }. */
       resolve(plan, won) {
+        const out = { lost: 0, refund: false, denied: false };
         if (won) {
           run.score++;
           run.streak++;
           run.bestStreak = Math.max(run.bestStreak, run.streak);
-          if (plan.boss && run.lives < CONFIG.lives) {
-            run.lives++;
-            return true;
+          if (plan.boss && run.lives < run.maxLives) {
+            if (plan.round >= T.flawlessFrom && run.roundMisses > 0) out.denied = true;
+            else { run.lives++; out.refund = true; }
           }
         } else {
-          run.lives--;
+          out.lost = Math.min(plan.cost || 1, run.lives);
+          run.lives -= out.lost;
+          run.roundMisses++;
           run.streak = 0;
         }
-        return false;
+        return out;
       },
     };
 
@@ -176,12 +327,11 @@
     return run;
   }
 
-  function tempoFor(speedUps) {
-    return Math.min(CONFIG.maxTempo, 1 + CONFIG.tempoStep * speedUps);
-  }
-
-  PP.core = { CONFIG, TAU, clamp, lerp, dist, wrapAngle, pointSegDist, segDist, swipeHits, makeRng, hashSeed, createRun, tempoFor, timeLimit };
+  PP.core = { CONFIG, DIFFICULTY, DIFFICULTY_KEYS, diffOf, TAU, clamp, lerp, dist, wrapAngle, pointSegDist, segDist, swipeHits, makeRng, hashSeed, createRun, tempoFor, heatFor, timeScale, tolScale, levelFor, missCost, stakeNews, pickTwists, twistFits, timeLimit };
   PP.games = games;
   PP.gameOrder = order;
   PP.register = register;
+  PP.twists = twists;
+  PP.twistOrder = twistOrder;
+  PP.registerTwist = registerTwist;
 })(typeof window !== 'undefined' ? window : globalThis);

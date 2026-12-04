@@ -23,6 +23,12 @@
       <canvas id="mascot" width="320" height="320" aria-hidden="true"></canvas>
       <h1>PRINT<br>PANIC</h1>
       <p class="tag">Tiny printer jobs. Zero patience.<br>So much spaghetti.</p>
+      <div id="diff" class="levels" role="radiogroup" aria-label="Difficulty">
+        <button data-d="newb" role="radio">Newb</button>
+        <button data-d="normal" role="radio">Normal</button>
+        <button data-d="ultra" role="radio">Ultra-Stress</button>
+      </div>
+      <p id="diff-tag" class="difftag"></p>
       <button id="play" class="btn big">PLAY</button>
       <p class="how">Read the <b>big word</b>. Do the <b>thing</b>.<br>Faster. FASTER.</p>
       <p id="best-menu" class="best"></p>
@@ -42,6 +48,7 @@
         <button data-l="2">Level 2</button>
         <button data-l="3">Level 3</button>
       </div>
+      <div class="levels extra"><button id="bin-twist">Twists: OFF</button></div>
       <div id="bin-list" class="grid"></div>
       <button id="bin-back" class="btn small">Back</button>
     </div>
@@ -61,7 +68,7 @@
       <h2>PRINT FAILED</h2>
       <p id="over-quip" class="quip"></p>
       <div class="score-big"><span id="over-score">0</span></div>
-      <p class="unit">jobs survived</p>
+      <p class="unit">jobs survived on <b id="over-tier"></b></p>
       <div id="over-new" class="newbest hidden">NEW BEST!</div>
       <div class="stats">
         <div><b id="st-round">1</b><span>round</span></div>
@@ -84,6 +91,7 @@
   <script src="js/games/prints.js"></script>
   <script src="js/games/upkeep.js"></script>
   <script src="js/games/chaos.js"></script>
+  <script src="js/twists.js"></script>
   <script src="js/engine.js"></script>
   <script>
     // dev only: ?selftest runs bots through every job, ?shot=<name> freezes a frame for screenshots

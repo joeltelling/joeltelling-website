@@ -8,7 +8,7 @@
 
   // ----------------------------------------------------------------- STOP IT!
   PP.register({
-    id: 'spaghetti', verb: 'STOP IT!', sub: 'Hit STOP when it turns to spaghetti. Not before!', move: 'poke', time: 6,
+    id: 'spaghetti', verb: 'STOP IT!', sub: 'Hit STOP when it turns to spaghetti. Not before!', move: 'poke', time: 6, floor: 3,
     bg: ['#4b4a86', '#26244d'],
     create(env) {
       const { rng, cx, cy, level: L, tempo, limit } = env;
@@ -16,7 +16,7 @@
       const blowAt = limit * rng.range(0.32, 0.6);
       const fakes = [];
       for (let i = 1; i < L; i++) fakes.push(blowAt * (L === 2 ? rng.range(0.35, 0.6) : i === 1 ? 0.25 : 0.65));
-      const s = { t: 0, blowAt, react: [1.7, 1.4, 1.15][L - 1] / (0.7 + 0.3 * tempo), blown: false, fakes, fake: 0, noodles: [], pressed: 0, hx: cx, by: cy + 122, early: false };
+      const s = { t: 0, blowAt, react: env.react([1.7, 1.4, 1.15][L - 1] / (0.7 + 0.3 * tempo), 0.55), blown: false, fakes, fake: 0, noodles: [], pressed: 0, hx: cx, by: cy + 122, early: false };
       return {
         s,
         down(p) {
@@ -100,7 +100,7 @@
     create(env) {
       const { rng, cx, cy, level: L, tempo } = env;
       const fur = rng.pick(['#ff9f45', '#8b86a8', '#3d3650', '#f2e3c6']);
-      const s = { t: 0, paws: [], spawn: 0.2, every: [1.15, 0.92, 0.76][L - 1] / tempo, travel: [2.0, 1.75, 1.55][L - 1] / (0.7 + 0.3 * tempo), max: L === 1 ? 2 : 3, tx: cx, ty: cy + 40, knocked: 0, side: rng.int(3) };
+      const s = { t: 0, paws: [], spawn: 0.2, every: env.react([1.15, 0.92, 0.76][L - 1] / tempo, 0.36), travel: env.react([2.0, 1.75, 1.55][L - 1] / (0.7 + 0.3 * tempo), 0.9), max: L === 1 ? 2 : 3, tx: cx, ty: cy + 40, knocked: 0, side: rng.int(3) };
       const pawPos = (p) => {
         const k = p.k;
         return [lerp(p.ox, s.tx + p.ex, k), lerp(p.oy, s.ty + p.ey, k) + Math.sin(k * 12) * 6];
@@ -184,7 +184,7 @@
   // ----------------------------------------------------------------- FEED ME!
   const HUES = [['RED', '#ff4455'], ['BLUE', '#3d7bff'], ['GREEN', '#35d46a'], ['PINK', '#ff6fc0'], ['YELLOW', '#ffd23f'], ['PURPLE', '#9a5cff'], ['ORANGE', '#ff8a1f']];
   PP.register({
-    id: 'color', verb: 'FEED ME!', sub: (L) => (L >= 3 ? 'Read the WORD. Ignore its colour!' : 'Tap the spool Bedward wants'), move: 'poke', time: 3.8,
+    id: 'color', verb: 'FEED ME!', sub: (L) => (L >= 3 ? 'Read the WORD. Ignore its colour!' : 'Tap the spool Bedward wants'), move: 'poke', time: 3.8, floor: 1.7,
     bg: ['#7047c9', '#3e2478'],
     create(env) {
       const { rng, cx, cy, level: L, tempo } = env;
@@ -263,14 +263,14 @@
     boat: () => [[-130, 20], [-62, 20], [-62, -50], [-30, -50], [-30, -108], [8, -108], [8, -50], [56, -50], [56, 14], [132, 4], [92, 100], [-96, 100], [-130, 20]],
   };
   PP.register({
-    id: 'firstlayer', verb: 'FIRST LAYER!', sub: 'Trace the line. Three smudges and it is scrap', move: 'drag', time: 18, boss: true,
+    id: 'firstlayer', verb: 'FIRST LAYER!', sub: 'Trace the line. Three smudges and it is scrap', move: 'drag', time: 18, floor: 13, boss: true,
     bg: ['#272244', '#120f26'],
     create(env) {
       const { rng, cx, cy, level: L } = env;
       const shape = rng.pick(Object.keys(SHAPES));
       const color = rng.pick([C.orange, C.teal, C.pink, C.green]);
       const path = resample(SHAPES[shape](), 7).map((p) => [cx + p[0], cy + p[1]]);
-      const s = { t: 0, path, i: 0, nx: path[0][0], ny: path[0][1], tol: [25, 21, 18][L - 1], strikes: 3, drag: false, blobs: [] };
+      const s = { t: 0, path, i: 0, nx: path[0][0], ny: path[0][1], tol: env.tol([25, 21, 18][L - 1], 13), strikes: 3, drag: false, blobs: [] };
       return {
         s,
         down() { s.drag = true; },
@@ -337,14 +337,14 @@
 
   // -------------------------------------------------- BOSS: SPAGHETTI MONSTER
   PP.register({
-    id: 'monster', verb: 'BOSS FIGHT!', sub: 'Slice the noodles. Poke the OPEN eye!', move: 'flick', time: 18, boss: true,
+    id: 'monster', verb: 'BOSS FIGHT!', sub: 'Slice the noodles. Poke the OPEN eye!', move: 'flick', time: 18, floor: 18, boss: true,
     bg: ['#8c1f3d', '#40091c'],
     create(env) {
       const { rng, cx, cy, level: L } = env;
       const NOODLE = '#ffd36b';
       const s = {
-        t: 0, mx: cx, my: cy - 82, bx: cx, by: cy + 172, arms: [], spawn: 0.5, every: [1.45, 1.2, 1.02][L - 1], travel: [2.6, 2.3, 2.05][L - 1],
-        hp: 3 + L, max: 3 + L, boat: 3, open: false, eyeT: 1.0, hurt: 0, openFor: [1.35, 1.15, 1.0][L - 1], lane: rng.int(3),
+        t: 0, mx: cx, my: cy - 82, bx: cx, by: cy + 172, arms: [], spawn: 0.5, every: env.react([1.45, 1.2, 1.02][L - 1], 0.75), travel: env.react([2.6, 2.3, 2.05][L - 1], 1.5),
+        hp: 3 + L, max: 3 + L, boat: 3, open: false, eyeT: 1.0, hurt: 0, openFor: env.react([1.35, 1.15, 1.0][L - 1], 0.72), lane: rng.int(3),
       };
       function armPoints(a) {
         const full = D.bezier([s.mx + a.side * 46, s.my + 34], [s.mx + a.side * a.bow, s.my + 90], [s.bx - a.side * a.bow * 0.7, s.by - 120], [s.bx + a.side * 22, s.by - 40], 30);

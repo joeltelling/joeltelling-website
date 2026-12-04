@@ -24,11 +24,11 @@
 
   // --------------------------------------------------------------- LEVEL IT!
   PP.register({
-    id: 'level', verb: 'LEVEL IT!', sub: (L) => (L >= 2 ? 'Twirl to the green and hold it. Two corners!' : 'Twirl the knob to the green, hold it there'), move: 'twirl', time: 6.5,
+    id: 'level', verb: 'LEVEL IT!', sub: (L) => (L >= 2 ? 'Twirl to the green and hold it. Two corners!' : 'Twirl the knob to the green, hold it there'), move: 'twirl', time: 6.5, floor: 3,
     bg: ['#5565e0', '#323a93'],
     create(env) {
       const { rng, cx, cy, level: L } = env;
-      const zone = [0.17, 0.13, 0.1][L - 1];
+      const zone = env.tol([0.17, 0.13, 0.1][L - 1], 0.065);
       const corners = L >= 2 ? 2 : 1;
       const start = () => rng.sign() * rng.range(0.6, 0.9);
       const s = { t: 0, v: start(), zone, corners, done: 0, hold: 0, ang: 0, kx: cx, ky: cy + 100, touching: false };
@@ -104,13 +104,13 @@
 
   // ----------------------------------------------------------------- UNCLOG!
   PP.register({
-    id: 'unclog', verb: 'UNCLOG!', sub: (L) => (L >= 2 ? 'Tap when the needle lines up. Twice!' : 'Tap when the needle lines up'), move: 'poke', time: 5,
+    id: 'unclog', verb: 'UNCLOG!', sub: (L) => (L >= 2 ? 'Tap when the needle lines up. Twice!' : 'Tap when the needle lines up'), move: 'poke', time: 5, floor: 2.8,
     bg: ['#d94a86', '#8c2358'],
     create(env) {
       const { rng, cx, cy, level: L, tempo } = env;
       const s = {
         t: 0, phase: rng() * TAU, spd: [2.1, 2.5, 2.9][L - 1] * (0.8 + 0.2 * tempo), amp: 112,
-        nx: cx, tol: [24, 20, 17][L - 1], need: L >= 2 ? 2 : 1, total: L >= 2 ? 2 : 1, jab: null,
+        nx: cx, tol: env.tol([24, 20, 17][L - 1], 13), need: L >= 2 ? 2 : 1, total: L >= 2 ? 2 : 1, jab: null,
       };
       s.nx = cx + Math.sin(s.phase) * s.amp;
       return {
@@ -184,7 +184,7 @@
 
   // -------------------------------------------------------------- DE-GREASE!
   PP.register({
-    id: 'scrub', verb: 'DE-GREASE!', sub: 'Scrub off every fingerprint', move: 'scrub', time: 5.5,
+    id: 'scrub', verb: 'DE-GREASE!', sub: 'Scrub off every fingerprint', move: 'scrub', time: 5.5, floor: 2.8,
     bg: ['#38b56b', '#1d6e44'],
     create(env) {
       const { rng, cx, cy, level: L } = env;
@@ -259,12 +259,12 @@
   // ---------------------------------------------------------------- PREHEAT!
   const MATERIALS = [{ n: 'PLA', t: 210 }, { n: 'PETG', t: 240 }, { n: 'TPU', t: 225 }, { n: 'ABS', t: 255 }];
   PP.register({
-    id: 'preheat', verb: 'PREHEAT!', sub: 'Hold to heat. Let go in the green!', move: 'squeeze', time: 5.5,
+    id: 'preheat', verb: 'PREHEAT!', sub: 'Hold to heat. Let go in the green!', move: 'squeeze', time: 5.5, floor: 2.5,
     bg: ['#3b3f8f', '#1e1f4f'],
     create(env) {
       const { rng, cx, cy, level: L, tempo } = env;
       const mat = rng.pick(MATERIALS);
-      const s = { t: 0, temp: 25, target: mat.t, w: [16, 12, 9][L - 1], held: false, fire: 292, inZone: false };
+      const s = { t: 0, temp: 25, target: mat.t, w: env.tol([16, 12, 9][L - 1], 6), held: false, fire: 292, inZone: false };
       const Y = (v) => cy + 112 - ((v - 25) / 275) * 270;
       return {
         s,
@@ -325,7 +325,7 @@
 
   // ---------------------------------------------------------------- SHAKE IT!
   PP.register({
-    id: 'dry', verb: 'SHAKE IT!', sub: 'Shake the water out! (rubbing works too)', move: 'shake', time: 5,
+    id: 'dry', verb: 'SHAKE IT!', sub: 'Shake the water out! (rubbing works too)', move: 'shake', time: 5, floor: 2.7,
     bg: ['#2f86e8', '#1a4a99'],
     create(env) {
       const { rng, cx, cy, level: L } = env;
@@ -385,7 +385,7 @@
 
   // ----------------------------------------------------------------- WIND IT!
   PP.register({
-    id: 'rewind', verb: 'WIND IT!', sub: (L) => (L >= 3 ? 'Twirl with the arrow. Watch it!' : L === 2 ? 'Twirl the way the arrow says' : 'Twirl to wind up the loose filament'), move: 'twirl', time: 5.2,
+    id: 'rewind', verb: 'WIND IT!', sub: (L) => (L >= 3 ? 'Twirl with the arrow. Watch it!' : L === 2 ? 'Twirl the way the arrow says' : 'Twirl to wind up the loose filament'), move: 'twirl', time: 5.2, floor: 2.7,
     bg: ['#e8a317', '#a35f0c'],
     create(env) {
       const { rng, cx, cy, level: L } = env;

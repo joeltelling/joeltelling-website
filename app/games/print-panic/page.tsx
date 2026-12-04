@@ -20,11 +20,19 @@ const howTo: [string, string][] = [
   ],
   [
     "Spools",
-    "You have four. Every failed job costs one. Run out and the print has failed.",
+    "Spools are your lives. A failed job costs one, and the deeper you get, the more mistakes cost. Run out and the print has failed.",
   ],
   [
     "Feed rate",
-    "It keeps getting faster. Every tenth job is a boss print, and the jobs get harder after you get past it.",
+    "It keeps getting faster and tighter, and it never stops. Every eighth job is a boss print.",
+  ],
+  [
+    "Difficulty",
+    "Pick Newb, Normal or Ultra-Stress on the menu. Each keeps its own best score.",
+  ],
+  [
+    "Twists",
+    "Survive long enough and the printer gets weird: upside down, shrinking, smoke, power cuts and a very helpful cat.",
   ],
   [
     "Shaking",
