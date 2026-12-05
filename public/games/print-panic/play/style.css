@@ -124,6 +124,9 @@ button { font-family: var(--font); cursor: pointer; touch-action: manipulation; 
 .levels button { border: 3px solid var(--ink); border-radius: 999px; background: #6a49b8; color: #fff; font-size: 13px; font-weight: 900; padding: 8px 14px; }
 .levels button.sel { background: var(--yellow); color: var(--ink); }
 .levels.extra { margin-top: 8px; }
+.levels.route { margin: 4px 0 10px; }
+.levels.route button { flex: 1; max-width: 140px; font-size: 15px; }
+.levels.route button.sel { background: var(--teal); }
 .difftag { font-size: 13px; color: var(--cream); margin: 8px 0 2px; min-height: 2.6em; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px 0 4px; }
 .part { border: 3px solid var(--ink); border-radius: 14px; background: var(--cream); color: var(--ink); padding: 5px 6px; box-shadow: 0 4px 0 var(--ink); }

@@ -14,6 +14,10 @@
     heatTol: 0.3, // share of the sweet spots that full heat takes away
     twistRamp: 0.012, // extra twist chance per job once twists have started
     twistGrace: 0.08, // extra fuse per twist on a job
+    // "My Day" runs alternate a morning (this routine, in order, then its boss) with a shop round
+    morning: ['snooze', 'teeth', 'potty', 'pants', 'socks', 'shirt', 'shoes', 'fiber', 'ignition', 'backout', 'drive'],
+    morningBoss: 'drivethru',
+    morningSpeedAt: [10], // extra feed rate step, because a morning is longer than a shop round
   };
 
   // ---- difficulty tiers ------------------------------------------------------
@@ -167,11 +171,13 @@
   const games = {};
   const order = [];
   function register(def) {
+    def.pack = def.pack || 'shop';
     games[def.id] = def;
     order.push(def.id);
   }
-  const normalIds = () => order.filter((id) => !games[id].boss);
-  const bossIds = () => order.filter((id) => games[id].boss);
+  // the printing jobs that get shuffled into shop rounds
+  const normalIds = () => order.filter((id) => !games[id].boss && games[id].pack === 'shop');
+  const bossIds = () => order.filter((id) => games[id].boss && games[id].pack === 'shop');
 
   const twists = {};
   const twistOrder = [];
@@ -232,7 +238,8 @@
   }
 
   // ---- run planner -----------------------------------------------------------
-  function createRun(seed, diff) {
+  /** `route` is 'shop' (printing jobs only) or 'day' (mornings alternating with shop rounds). */
+  function createRun(seed, diff, route) {
     const T = diffOf(diff);
     const rng = makeRng(seed);
     const openers = CONFIG.opening.filter((id) => games[id]);
@@ -240,10 +247,19 @@
     let last = null;
     let lastTwists = [];
     let twisted = false;
+    let shopJobs = 0;
+    let round = 0;
+    let slot = 0;
+    const isDay = route === 'day';
+    const morningAt = (r) => isDay && r % 2 === 0;
+    const sizeOf = (r) => (morningAt(r) ? CONFIG.morning.length + 1 : CONFIG.roundSize);
 
     const run = {
       rng,
       diff: T.key,
+      route: isDay ? 'day' : 'shop',
+      day: 1,
+      chapter: morningAt(0) ? 'morning' : 'shop',
       n: 0,
       speedUps: T.startSpeedUps,
       maxLives: T.lives,
@@ -256,30 +272,39 @@
 
       next() {
         const n = ++run.n;
-        const slot = ((n - 1) % CONFIG.roundSize) + 1;
-        const round = Math.floor((n - 1) / CONFIG.roundSize);
+        if (++slot > sizeOf(round)) { round++; slot = 1; }
+        const morning = morningAt(round);
+        const day = isDay ? Math.floor(round / 2) + 1 : 1;
         const heat = heatFor(n, T.key);
         const level = levelFor(round, T.key);
         const overclock = level === CONFIG.maxLevel ? Math.max(0, round - (CONFIG.maxLevel - T.startLevel) * T.roundsPerLevel) : 0;
         run.round = round;
+        run.day = day;
+        run.chapter = morning ? 'morning' : 'shop';
         const events = [];
         let news = [];
-        if (slot === 1 && n > 1) {
-          run.roundMisses = 0;
-          events.push(level > levelFor(round - 1, T.key) ? 'level' : overclock ? 'overclock' : 'round');
-          news = stakeNews(round, T.key);
+        if (slot === 1) {
+          if (isDay) events.push(morning ? 'morning' : 'work');
+          if (n > 1) {
+            run.roundMisses = 0;
+            events.push(level > levelFor(round - 1, T.key) ? 'level' : overclock ? 'overclock' : 'round');
+            news = stakeNews(round, T.key);
+          }
         }
-        if (T.speedAt.indexOf(slot) >= 0) {
+        if (T.speedAt.indexOf(slot) >= 0 || (morning && CONFIG.morningSpeedAt.indexOf(slot) >= 0)) {
           const before = tempoFor(run.speedUps, T.key);
           run.speedUps++;
           if (tempoFor(run.speedUps, T.key) > before) events.push('faster');
         }
-        const boss = slot === CONFIG.roundSize;
+        const boss = slot === sizeOf(round);
         if (boss) events.push('boss');
         let id;
-        if (boss) id = bossIds()[round % bossIds().length];
-        else if (n <= openers.length) id = openers[n - 1];
-        else id = draw();
+        if (morning) id = boss ? CONFIG.morningBoss : CONFIG.morning[slot - 1];
+        else if (boss) id = bossIds()[(isDay ? day - 1 : round) % bossIds().length];
+        else {
+          id = shopJobs < openers.length ? openers[shopJobs] : draw();
+          shopJobs++;
+        }
         last = id;
 
         let mods = [];
@@ -290,7 +315,7 @@
             if (mods.length) { twisted = true; lastTwists = mods; }
           }
         }
-        return { n, id, boss, round, slot, events, news, level, overclock, heat, diff: T.key, tempo: tempoFor(run.speedUps, T.key), cost: missCost(round, boss, T.key), twists: mods };
+        return { n, id, boss, round, slot, day, chapter: run.chapter, events, news, level, overclock, heat, diff: T.key, tempo: tempoFor(run.speedUps, T.key), cost: missCost(round, boss, T.key), twists: mods };
       },
 
       /** Record the outcome. Returns { lost, refund, denied }. */

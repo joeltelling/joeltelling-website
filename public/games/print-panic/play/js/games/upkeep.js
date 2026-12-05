@@ -22,6 +22,8 @@
     };
   }
 
+  PP.twirler = twirler;
+
   // --------------------------------------------------------------- LEVEL IT!
   PP.register({
     id: 'level', verb: 'LEVEL IT!', sub: (L) => (L >= 2 ? 'Twirl to the green and hold it. Two corners!' : 'Twirl the knob to the green, hold it there'), move: 'twirl', time: 6.5, floor: 3,

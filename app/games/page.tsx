@@ -10,7 +10,7 @@ const games = [
   {
     slug: "print-panic",
     name: "Print Panic",
-    tagline: "Rapid-fire microgames about 3D printing. Load the filament, pop the print, bonk the cat.",
+    tagline: "Rapid-fire microgames: survive your morning, then your 3D printer. Hit snooze, pop the print, bonk the cat.",
     tags: ["Microgames", "Touch", "Prototype"],
     accent: "border-accent-purple/30 from-accent-purple/15",
   },

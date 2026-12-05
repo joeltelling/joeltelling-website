@@ -23,6 +23,10 @@
       <canvas id="mascot" width="320" height="320" aria-hidden="true"></canvas>
       <h1>PRINT<br>PANIC</h1>
       <p class="tag">Tiny printer jobs. Zero patience.<br>So much spaghetti.</p>
+      <div id="route" class="levels route" role="radiogroup" aria-label="Run type">
+        <button data-r="day" role="radio">My Day</button>
+        <button data-r="shop" role="radio">Print Shop</button>
+      </div>
       <div id="diff" class="levels" role="radiogroup" aria-label="Difficulty">
         <button data-d="newb" role="radio">Newb</button>
         <button data-d="normal" role="radio">Normal</button>
@@ -48,7 +52,11 @@
         <button data-l="2">Level 2</button>
         <button data-l="3">Level 3</button>
       </div>
-      <div class="levels extra"><button id="bin-twist">Twists: OFF</button></div>
+      <div class="levels extra">
+        <button data-p="morning">Morning</button>
+        <button data-p="shop">Print Shop</button>
+        <button id="bin-twist">Twists: OFF</button>
+      </div>
       <div id="bin-list" class="grid"></div>
       <button id="bin-back" class="btn small">Back</button>
     </div>
@@ -65,13 +73,13 @@
 
   <div id="over" class="overlay hidden">
     <div class="card">
-      <h2>PRINT FAILED</h2>
+      <h2 id="over-title">PRINT FAILED</h2>
       <p id="over-quip" class="quip"></p>
       <div class="score-big"><span id="over-score">0</span></div>
       <p class="unit">jobs survived on <b id="over-tier"></b></p>
       <div id="over-new" class="newbest hidden">NEW BEST!</div>
       <div class="stats">
-        <div><b id="st-round">1</b><span>round</span></div>
+        <div><b id="st-round">1</b><span id="st-round-label">round</span></div>
         <div><b id="st-streak">0</b><span>best streak</span></div>
         <div><b id="st-rate">100%</b><span>feed rate</span></div>
       </div>
@@ -91,6 +99,7 @@
   <script src="js/games/prints.js"></script>
   <script src="js/games/upkeep.js"></script>
   <script src="js/games/chaos.js"></script>
+  <script src="js/games/morning.js"></script>
   <script src="js/twists.js"></script>
   <script src="js/engine.js"></script>
   <script>

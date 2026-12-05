@@ -37,6 +37,8 @@
     H: 640, scale: 1, offX: 0, offY: 0, vw: 360, vh: 640, dpr: 1,
     pointers: new Map(),
     diff: core.diffOf(load('pp.diff', 'normal')).key,
+    route: load('pp.route', 'day') === 'shop' ? 'shop' : 'day',
+    binPack: 'morning',
     best: 0, // best score on the chosen difficulty (see loadBest)
     met: load('pp.twists', {}), // twists seen before
     fx: [], // twists on the current job: [{ id, def, state }]
@@ -46,9 +48,18 @@
     binLevel: 1,
   };
 
-  const bestKey = () => 'pp.best.' + S.diff;
+  // print-only bests keep their original keys
+  const bestKey = () => 'pp.best.' + (S.route === 'day' ? 'day.' : '') + S.diff;
   function loadBest() { S.best = load(bestKey(), 0); }
   const tierName = () => core.diffOf(S.diff).name;
+  const routeName = () => (S.route === 'day' ? 'My Day' : 'Print Shop');
+
+  function setRoute(key) {
+    if (key !== 'day' && key !== 'shop') return;
+    S.route = key;
+    save('pp.route', key);
+    renderMenu();
+  }
 
   function setDifficulty(key) {
     if (core.DIFFICULTY_KEYS.indexOf(key) < 0) return;
@@ -64,8 +75,13 @@
       b.classList.toggle('sel', sel);
       b.setAttribute('aria-checked', sel ? 'true' : 'false');
     });
+    document.querySelectorAll('#route button').forEach((b) => {
+      const sel = b.dataset.r === S.route;
+      b.classList.toggle('sel', sel);
+      b.setAttribute('aria-checked', sel ? 'true' : 'false');
+    });
     $('diff-tag').textContent = content.DIFFICULTY_TAGS[S.diff];
-    $('best-menu').textContent = S.best ? 'Best on ' + tierName() + ': ' + S.best + ' jobs (' + content.rankFor(S.best) + ')' : '';
+    $('best-menu').textContent = S.best ? routeName() + ' best on ' + tierName() + ': ' + S.best + ' jobs (' + content.rankFor(S.best) + ')' : '';
     $('snd').textContent = 'Sound: ' + (audio.isMuted() ? 'OFF' : 'ON');
   }
 
@@ -179,7 +195,7 @@
   function startRun(seed) {
     reset();
     S.practice = null;
-    S.run = core.createRun(seed != null ? seed : params.get('seed') || ((Math.random() * 4294967296) >>> 0), S.diff);
+    S.run = core.createRun(seed != null ? seed : params.get('seed') || ((Math.random() * 4294967296) >>> 0), S.diff, S.route);
     loadBest();
     enterInter(true);
     show(null);
@@ -199,7 +215,7 @@
     p.n++;
     const mods = S.binTwists && !def.boss ? core.pickTwists(core.makeRng((Math.random() * 4294967296) >>> 0), p.id, 1, p.last || []) : [];
     p.last = mods;
-    return { n: p.n, id: p.id, boss: !!def.boss, level: Math.min(CONFIG.maxLevel, p.start + Math.floor(p.wins / 2)), tempo: Math.min(1.5, 1 + p.wins * 0.05), events: [], news: [], round: 0, overclock: 0, heat: 0, diff: 'normal', cost: 1, twists: mods };
+    return { n: p.n, id: p.id, boss: !!def.boss, chapter: def.pack, day: 1,level: Math.min(CONFIG.maxLevel, p.start + Math.floor(p.wins / 2)), tempo: Math.min(1.5, 1 + p.wins * 0.05), events: [], news: [], round: 0, overclock: 0, heat: 0, diff: 'normal', cost: 1, twists: mods };
   }
   const isNewTwist = (plan) => plan.twists.some((id) => !S.met[id]);
 
@@ -325,10 +341,12 @@
       save(bestKey(), S.best);
     }
     $('over-tier').textContent = tierName();
+    $('over-title').textContent = r.chapter === 'morning' ? 'BACK TO BED' : 'PRINT FAILED';
     $('over-quip').textContent = pickAny(content.OVER_LINES);
     $('over-score').textContent = r.score;
     $('over-new').classList.toggle('hidden', !isBest);
-    $('st-round').textContent = r.round + 1;
+    $('st-round').textContent = r.route === 'day' ? r.day : r.round + 1;
+    $('st-round-label').textContent = r.route === 'day' ? 'day' : 'round';
     $('st-streak').textContent = r.bestStreak;
     $('st-rate').textContent = Math.round(core.tempoFor(r.speedUps, r.diff) * 100) + '%';
     $('over-rank').textContent = content.rankFor(r.score);
@@ -534,7 +552,7 @@
     const mood = S.dying ? 'dead' : !last ? 'open' : last.won ? 'happy' : 'sad';
     D.bedward(ctx, W / 2, H * 0.4, 1.22, plan && plan.boss && S.st > 0.5 ? 'panic' : mood, S.t);
     if (last) D.wrap(ctx, last.caption, W / 2, H * 0.4 + 124, 320, 23, 19, '#fff');
-    else D.wrap(ctx, S.run ? 'Bedward needs help. Immediately.' : 'Practice makes plastic.', W / 2, H * 0.4 + 124, 320, 23, 19, '#fff');
+    else D.wrap(ctx, !S.run ? 'Practice makes plastic.' : S.run.route === 'day' ? 'Rise and shine. Bedward is waiting at work.' : 'Bedward needs help. Immediately.', W / 2, H * 0.4 + 124, 320, 23, 19, '#fff');
     if (S.run) {
       const x0 = W / 2 - (S.run.maxLives - 1) * 33, ly = H * 0.685;
       lives(ctx, x0, ly, 25, 66, S.run.lives, true);
@@ -552,7 +570,7 @@
       else if (plan && plan.cost > 1) D.text(ctx, 'FAIL THE NEXT ONE: -' + plan.cost + ' SPOOLS!', W / 2, ly + 40, 16, C.yellow, pulse);
     }
     if (!plan) {
-      D.text(ctx, 'PRINT FAILED', W / 2, H - 80, 40, C.yellow, { rot: -0.05 });
+      D.text(ctx, S.run && S.run.chapter === 'morning' ? 'BACK TO BED' : 'PRINT FAILED', W / 2, H - 80, 40, C.yellow, { rot: -0.05 });
       return;
     }
     const def = games[plan.id], move = content.MOVES[def.move];
@@ -566,12 +584,18 @@
     if (plan.events.length) {
       const e = plan.events;
       const boss = e.indexOf('boss') >= 0;
-      const title = boss ? 'BOSS PRINT!'
-        : e.indexOf('level') >= 0 ? 'LEVEL ' + plan.level + '!'
-          : e.indexOf('overclock') >= 0 ? 'OVERCLOCK ' + plan.overclock + '!'
-            : e.indexOf('round') >= 0 ? 'ROUND ' + (plan.round + 1) + '!'
-              : content.FASTER[(S.run.speedUps - 1) % content.FASTER.length];
+      const morning = e.indexOf('morning') >= 0, work = e.indexOf('work') >= 0;
+      const rank = e.indexOf('level') >= 0 ? 'LEVEL ' + plan.level + '!' : e.indexOf('overclock') >= 0 ? 'OVERCLOCK ' + plan.overclock + '!' : null;
+      const title = boss ? (plan.chapter === 'morning' ? 'MORNING BOSS!' : 'BOSS PRINT!')
+        : morning ? content.dayName(plan.day) + '!'
+          : work ? 'CLOCK IN!'
+            : rank || (e.indexOf('round') >= 0 ? 'ROUND ' + (plan.round + 1) + '!'
+              : content.FASTER[(S.run.speedUps - 1) % content.FASTER.length]);
       const lines = boss ? [content.BOSS_INTRO[plan.id]] : plan.news.map((n) => content.STAKES[n]);
+      if (!boss && (morning || work)) {
+        if (rank) lines.unshift(rank);
+        lines.unshift(work ? content.WORK_LINE : content.MORNING_LINES[(plan.day - 1) % content.MORNING_LINES.length]);
+      }
       const h = 56 + lines.length * 24;
       D.box(ctx, -30, y, 420, h, 4, boss ? C.red : C.ink, 5);
       D.text(ctx, title, W / 2 + (1 - k) * 400, y + 28, 36, C.yellow, { rot: -0.02, maxW: 340 });
@@ -720,7 +744,9 @@
   function buildBin() {
     const list = $('bin-list');
     list.textContent = '';
-    PP.gameOrder.forEach((id) => {
+    // the morning reads in routine order
+    const ids = S.binPack === 'morning' ? CONFIG.morning.concat(CONFIG.morningBoss) : PP.gameOrder.filter((id) => games[id].pack === 'shop');
+    ids.forEach((id) => {
       const def = games[id];
       const b = document.createElement('button');
       b.dataset.id = id;
@@ -728,7 +754,7 @@
       const name = document.createElement('b');
       name.textContent = def.boss ? content.BOSS_INTRO[id] : def.verb;
       const sub = document.createElement('span');
-      sub.textContent = (def.boss ? 'Boss print' : content.MOVES[def.move].name) + (S.beaten[id] ? ' ✓' : '');
+      sub.textContent = (def.boss ? (def.pack === 'morning' ? 'Morning boss' : 'Boss print') : content.MOVES[def.move].name) + (S.beaten[id] ? ' ✓' : '');
       b.append(name, sub);
       b.addEventListener('click', () => {
         audio.resume();
@@ -740,6 +766,7 @@
     document.querySelectorAll('#bin-level button').forEach((b) => b.classList.toggle('sel', +b.dataset.l === S.binLevel));
     $('bin-twist').classList.toggle('sel', S.binTwists);
     $('bin-twist').textContent = 'Twists: ' + (S.binTwists ? 'ON' : 'OFF');
+    document.querySelectorAll('#bin [data-p]').forEach((b) => b.classList.toggle('sel', b.dataset.p === S.binPack));
   }
 
   function wire() {
@@ -748,6 +775,8 @@
     $('bin-back').addEventListener('click', toMenu);
     $('bin-twist').addEventListener('click', () => { S.binTwists = !S.binTwists; buildBin(); });
     document.querySelectorAll('#diff button').forEach((b) => b.addEventListener('click', () => setDifficulty(b.dataset.d)));
+    document.querySelectorAll('#route button').forEach((b) => b.addEventListener('click', () => setRoute(b.dataset.r)));
+    document.querySelectorAll('#bin [data-p]').forEach((b) => b.addEventListener('click', () => { S.binPack = b.dataset.p; buildBin(); }));
     document.querySelectorAll('#bin-level button').forEach((b) => b.addEventListener('click', () => { S.binLevel = +b.dataset.l; buildBin(); }));
     $('snd').addEventListener('click', () => {
       audio.resume();
@@ -759,7 +788,7 @@
     $('retry').addEventListener('click', () => { if (armed()) { audio.resume(); startRun(); } });
     $('to-menu').addEventListener('click', () => { if (armed()) toMenu(); });
     $('share').addEventListener('click', () => {
-      const msg = 'PRINT PANIC: I survived ' + S.run.score + ' jobs on ' + tierName() + ' (' + content.rankFor(S.run.score) + '). Can your thumbs do better?';
+      const msg = 'PRINT PANIC: I survived ' + S.run.score + ' jobs of ' + routeName() + ' on ' + tierName() + ' (' + content.rankFor(S.run.score) + '). Can your thumbs do better?';
       const url = location.origin + location.pathname;
       if (navigator.share) navigator.share({ text: msg, url }).catch(() => {});
       else if (navigator.clipboard) navigator.clipboard.writeText(msg + ' ' + url).then(() => { $('share').textContent = 'Copied!'; }).catch(() => {});
@@ -772,7 +801,7 @@
     window.addEventListener('orientationchange', () => setTimeout(fit, 250));
   }
 
-  PP.engine = { S, MANUAL, step, render, fit, pointer, shake, startRun, startPractice, startMicro, enterInter, toMenu, setPaused, buildBin, show, gameOver, setDifficulty, toScreen, toGame };
+  PP.engine = { S, MANUAL, step, render, fit, pointer, shake, startRun, startPractice, startMicro, enterInter, toMenu, setPaused, buildBin, show, gameOver, setDifficulty, setRoute, toScreen, toGame };
 
   wire();
   toMenu();

@@ -33,10 +33,32 @@
     monster: { win: ['The monster has been al-dented.', 'Your Benchy lives!', 'Marinara in peace.'], lose: ['It took the boat.', 'You are one with the noodle.', 'Bon appetit, monster.'] },
   };
 
+  Object.assign(QUIPS, {
+    snooze: { win: ['Nine more minutes. Glorious.', 'The clock has been silenced.', 'Future you can deal with it.'], lose: ['You are up. Violently.', 'The neighbors are up too.', 'BRRRRRRRING.'] },
+    teeth: { win: ['Minty! Dazzling!', 'The dentist weeps with pride.', 'You could blind a pilot.'], lose: ['Fuzzy teeth. Brave choice.', 'Breath: weaponized.', 'Something is still living in there.'] },
+    potty: { win: ['Flawless aim. Flushed with pride.', 'Not a drop! Marry this person.', 'WHOOOOSH.'], lose: ['You forgot to flush. Animal.', 'Still sitting there. Waiting.', 'The handle misses you.'], puddle: ['The floor did not need that.', 'Aim is a suggestion, apparently.', 'Someone has to mop that. It is you.'] },
+    pants: { win: ['Pants! On the first try-ish!', 'One leg at a time, like a champion.', 'Zipped and legal.'], lose: ['Pantsless in the hallway.', 'You are wearing one pant.', 'Shorts weather, then. In January.'] },
+    socks: { win: ['A MATCHING PAIR. Call the news.', 'The dryer is furious.', 'Cozy symmetry.'], lose: ['Mismatched. People will talk.', 'The other one is in another dimension.', 'Barefoot it is.'], mismatch: ['Those are not even friends.', 'Close. Horribly close.', 'Your feet are confused.'] },
+    shirt: { win: ['RADICAL.', 'So rad it should be illegal.', 'Instant +10 charisma.'], lose: ['Still shirtless. Bold.', 'Too many options. Froze up.', 'The closet wins.'], lame: ['You wore THAT? On purpose?', 'Instantly 40 years older.', 'The coolness has left your body.'] },
+    shoes: { win: ['Left is left! Right is right!', 'Laced and ready.', 'Those feet are going places.'], lose: ['Crocs of shame.', 'Socks in the driveway today.', 'One shoe. Very mysterious.'] },
+    fiber: { win: ['Down the hatch. Regularity achieved.', 'Smooth operator.', 'Your colon sends its regards.'], lose: ['Lumpy. So lumpy.', 'You forgot your fiber. Consequences loom.', 'That is a glass of sand.'], cement: ['It is a brick now.', 'You can build a house with that.', 'Spoon is permanent.'] },
+    ignition: { win: ['VROOM VROOM, baby.', 'She purrs!', 'First try-ish.'], lose: ['Click. Click. Nothing.', 'The car chose to sleep in.', 'Did you leave the lights on?'], grind: ['SKRRRRRKKK!', 'That noise cost four hundred dollars.', 'The starter has resigned.'] },
+    backout: { win: ['Out clean! The gnomes cheer.', 'Like a professional valet.', 'Not even a scratch.'], lose: ['Trash day is ruined.', 'The mailbox had a family.', 'That is coming out of the deductible.'] },
+    drive: { win: ['Smooth commute!', 'Every duck survived.', 'Blinkers and everything.'], lose: ['Fender, meet bender.', 'The ducks are pressing charges.', 'Traffic: now caused by you.'] },
+    drivethru: { win: ['COFFEE SECURED. You are unstoppable.', 'Not one drop. Legendary.', 'The day may now begin.'], lose: ['No coffee. Only suffering.', 'Out of time at the window. Awkward.', 'The car behind is honking.'], order: ['"Ma\'am, sir, this is a drive-thru."', 'You got a pickle smoothie.', 'The barista gave up on you.'], spill: ['Your lap is now a latte.', 'The floor mats are caffeinated.', 'It is everywhere. It is hot.'] },
+  });
+
   const BOSS_INTRO = {
     firstlayer: 'THE FIRST LAYER',
     monster: 'THE SPAGHETTI MONSTER',
+    drivethru: 'THE DRIVE-THRU',
   };
+
+  // "My Day" runs
+  const DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+  const dayName = (day) => DAYS[(day - 1) % 7] + (day > 7 ? ' AGAIN' : '');
+  const MORNING_LINES = ['Your alarm has opinions.', 'You have to do ALL of that again.', 'Hump day. Brace yourself.', 'So close. So tired.', 'Fri-yay! Allegedly.', 'You work weekends now.', 'Rest day is a myth.'];
+  const WORK_LINE = 'Coffee in hand. Now print.';
 
   const RANKS = [
     [0, 'Unboxer'],
@@ -85,5 +107,5 @@
     allDouble: 'EVERY miss now costs 2 spools',
   };
 
-  PP.content = { MOVES, QUIPS, BOSS_INTRO, RANKS, rankFor, OVER_LINES, FASTER, DIFFICULTY_TAGS, TWISTS, STAKES };
+  PP.content = { MOVES, QUIPS, BOSS_INTRO, RANKS, rankFor, OVER_LINES, FASTER, DIFFICULTY_TAGS, TWISTS, STAKES, dayName, MORNING_LINES, WORK_LINE };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -86,6 +86,10 @@
     boss: () => { noise({ f: 300, dur: 0.6, vol: 0.4 }); tone({ f: 70, f2: 150, dur: 0.6, vol: 0.3, type: 'sawtooth' }); notes([233, 220, 233, 220], 0.17, { vol: 0.15 }); },
     life: () => notes([659, 880, 1319, 1760], 0.08, { vol: 0.18, type: 'triangle' }),
     over: () => { notes([392, 370, 349, 330], 0.28, { vol: 0.15, type: 'sawtooth' }); },
+    crank: () => { noise({ f: 420, dur: 0.1, vol: 0.35 }); tone({ f: 95, f2: 70, dur: 0.1, vol: 0.2, type: 'sawtooth' }); },
+    vroom: () => { noise({ f: 600, dur: 0.5, vol: 0.4 }); tone({ f: 80, f2: 260, dur: 0.45, vol: 0.3, type: 'sawtooth' }); },
+    honk: () => notes([370, 370], 0.13, { vol: 0.18, type: 'square' }),
+    flush: () => { noise({ type: 'bandpass', f: 1400, dur: 0.55, vol: 0.5 }); noise({ f: 500, dur: 0.5, vol: 0.4, delay: 0.25 }); tone({ f: 420, f2: 80, dur: 0.7, vol: 0.12, type: 'sine' }); },
   };
 
   // ---- music: a two-bar bouncy loop whose speed follows the tempo ----

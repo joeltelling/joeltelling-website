@@ -4,7 +4,7 @@ import Link from "next/link";
 export const metadata: Metadata = {
   title: "Print Panic - Joel Telling",
   description:
-    "Print Panic is a rapid-fire microgame gauntlet about 3D printing: load the filament, flick off supports, pop the print off the plate, bonk the cat.",
+    "Print Panic is a rapid-fire microgame gauntlet: survive your morning routine, get to work, load the filament, pop the print off the plate, bonk the cat.",
 };
 
 const GAME_URL = "/games/print-panic/play/index.html";
@@ -13,6 +13,10 @@ const howTo: [string, string][] = [
   [
     "One word, one job",
     "A big word slams onto the screen and you have a few seconds to do it. Load the filament, flick off the supports, pop the print, shoo the cat.",
+  ],
+  [
+    "My Day",
+    "Hit snooze, brush your teeth, find your socks, drink your fiber, drive to work, grab a coffee, then start printing. Repeat until it all falls apart. Or pick Print Shop for printing jobs only.",
   ],
   [
     "New moves",
@@ -24,11 +28,11 @@ const howTo: [string, string][] = [
   ],
   [
     "Feed rate",
-    "It keeps getting faster and tighter, and it never stops. Every eighth job is a boss print.",
+    "It keeps getting faster and tighter, and it never stops. Every round ends in a boss.",
   ],
   [
     "Difficulty",
-    "Pick Newb, Normal or Ultra-Stress on the menu. Each keeps its own best score.",
+    "Pick Newb, Normal or Ultra-Stress on the menu. Each run type and difficulty keeps its own best score.",
   ],
   [
     "Twists",
@@ -55,8 +59,8 @@ export default function PrintPanicPage() {
           <h1 className="mt-6 font-heading text-5xl text-white sm:text-6xl">Print Panic</h1>
           <p className="mt-3 max-w-2xl text-base text-slate-400">
             Tiny printer jobs. Zero patience. So much spaghetti. A rapid-fire microgame gauntlet
-            about everything that goes wrong with a 3D printer. Built for phones. This is an early
-            prototype.
+            about surviving your morning and everything that goes wrong with a 3D printer. Built for
+            phones. This is an early prototype.
           </p>
         </div>
       </section>
