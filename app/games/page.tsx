@@ -8,6 +8,13 @@ export const metadata: Metadata = {
 
 const games = [
   {
+    slug: "print-invaders",
+    name: "Print Invaders",
+    tagline: "Defend the build plate! Joelbot's filament cannon vs. spool drones, nozzle crawlers and rogue Benchy boats.",
+    tags: ["Arcade", "Touch", "Prototype"],
+    accent: "border-accent-blue/30 from-accent-blue/15",
+  },
+  {
     slug: "print-panic",
     name: "Print Panic",
     tagline: "Rapid-fire microgames: survive your morning, then your 3D printer. Hit snooze, pop the print, bonk the cat.",
