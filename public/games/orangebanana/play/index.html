@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fff8e9">
+  <meta name="description" content="Forty seconds. Three fruit-packed rounds. Play the same Daily Squeeze as your friends in the OrangeBanana browser arcade.">
+  <meta property="og:title" content="OrangeBanana Arcade">
+  <meta property="og:description" content="Sort, switch, and blend your way through the Daily Squeeze. How high can you score?">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://www.joeltelling.com/games/orangebanana/play/index.html">
+  <meta property="og:image" content="https://www.joeltelling.com/games/orangebanana/play/assets/share.webp">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>OrangeBanana Arcade</title>
+  <link rel="icon" href="assets/icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="assets/icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="engine.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M8 4.8a1.3 1.3 0 0 0-2 1.1v12.2a1.3 1.3 0 0 0 2 1.1l9.7-6.1a1.3 1.3 0 0 0 0-2.2Z"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM15 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM16 9l6 6m0-6-6 6"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.2 9a2.8 2.8 0 1 1 4.7 2c-1.2 1-1.9 1.2-1.9 2.5m0 3.1v.1"/></symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-12h-7l1-8z"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 22a7 7 0 0 1-7-7c0-4 3-6.8 4.4-7.9-.2 2.5 1.1 3.7 1.1 3.7C13 8.8 14.1 5.8 13 2c3.3 2.2 6 6.4 6 12.5 0 4.1-2.7 7.5-7 7.5Z"/><path d="M9 18c0 1.9 1.2 4 3 4s3-1.6 3-3.3c0-1.8-1-3-2.2-4.2.2 1.8-1.2 3.1-1.2 3.1s-.9-.3-1.1-1.6c-.8.4-1.5 1.2-1.5 2Z"/></symbol>
+    <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M8 3h8v6a4 4 0 0 1-8 0zm0 2H4v3a3 3 0 0 0 3 3h1m8-6h4v3a3 3 0 0 1-3 3h-1m-4 2v6m-4 2h8m-7 0 1-2h4l1 2"/></symbol>
+    <symbol id="i-basket" viewBox="0 0 24 24"><path d="M3 10h18l-2 10H5zm4 0 5-7 5 7M9 14v3m6-3v3"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4m-9 4H4v10h16V11h-3"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7M5 9v12h14V9m-9 12v-7h4v7"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 2c1 7.5 2.5 9 10 10-7.5 1-9 2.5-10 10-1-7.5-2.5-9-10-10 7.5-1 9-2.5 10-10z" fill="currentColor" stroke="none"/></symbol>
+  </svg>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="OrangeBanana Arcade home" id="brand">
+        <img src="assets/icon.png" width="46" height="46" alt="">
+        <span><strong>Orange<span>Banana</span></strong><small>ARCADE</small></span>
+      </a>
+      <div class="header-actions">
+        <button class="icon-btn" id="sound" type="button" aria-label="Mute sound" title="Mute sound"><svg class="icon" aria-hidden="true"><use href="#i-audio"></use></svg></button>
+        <button class="icon-btn" id="help" type="button" aria-label="How to play" title="How to play"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg><span>How to play</span></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="home" class="arcade-layout">
+      <section id="challenge" class="friend-challenge" aria-labelledby="challenge-title" hidden>
+        <div>
+          <span class="eyebrow">Friend challenge</span>
+          <h2 id="challenge-title">A score to beat</h2>
+          <p id="challenge-detail"></p>
+        </div>
+        <button class="button purple" id="play-challenge" type="button"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg> Accept challenge</button>
+      </section>
+
+      <section class="hero" aria-labelledby="daily-title">
+        <div class="hero-art" aria-hidden="true">
+          <span class="hero-orbit"></span>
+          <img class="hero-fruit" src="assets/cover.webp" width="512" height="512" alt="" fetchpriority="high">
+          <svg class="sparkle s1"><use href="#i-star"></use></svg>
+          <svg class="sparkle s2"><use href="#i-star"></use></svg>
+          <svg class="sparkle s3"><use href="#i-star"></use></svg>
+        </div>
+        <div class="hero-copy">
+          <span class="daily-label"><svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg><span id="daily-label">Daily challenge</span></span>
+          <h1 id="daily-title" tabindex="-1">Daily<br>Squeeze<span>.</span></h1>
+          <p>Sort, switch, and blend against the clock.</p>
+          <button class="button play-daily" type="button" data-play="daily"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg><span id="daily-play-label">Play Daily</span></button>
+          <p class="hero-meta">40 seconds · Same course for everyone</p>
+        </div>
+      </section>
+
+      <aside class="harvest" aria-labelledby="harvest-title">
+        <h2 id="harvest-title">Your harvest</h2>
+        <dl class="harvest-stats">
+          <div>
+            <span class="stat-icon stat-orange" aria-hidden="true"><svg class="icon"><use href="#i-flame"></use></svg></span>
+            <div><dt>Daily streak</dt><dd id="daily-streak">0 days</dd></div>
+          </div>
+          <div>
+            <span class="stat-icon stat-yellow" aria-hidden="true"><svg class="icon"><use href="#i-trophy"></use></svg></span>
+            <div><dt>Today’s best</dt><dd id="daily-best">—</dd><span id="medal-goal" class="medal-goal"></span></div>
+          </div>
+          <div>
+            <span class="stat-icon stat-green" aria-hidden="true"><svg class="icon"><use href="#i-basket"></use></svg></span>
+            <div><dt>Fruit collected</dt><dd id="lifetime-fruit">0</dd></div>
+          </div>
+        </dl>
+        <div class="reset">
+          <svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>
+          <span>Fresh daily in <strong id="reset-time">—</strong></span>
+        </div>
+      </aside>
+
+      <section class="modes" aria-labelledby="modes-title">
+        <div class="section-heading">
+          <h2 id="modes-title">Pick your game</h2>
+          <p>Play as often as you like.</p>
+        </div>
+        <div class="mode-grid">
+          <button class="mode-card mode-remix" type="button" data-play="remix">
+            <span class="mode-art" aria-hidden="true"><img src="assets/banana.png" width="100" height="100" alt=""><img src="assets/strawberry.png" width="100" height="100" alt=""></span>
+            <span class="mode-copy"><strong>Remix Rush</strong><span>A fresh course on every 40-second run.</span><small id="best-remix">Personal best · —</small></span>
+            <span class="card-play"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span>
+          </button>
+          <button class="mode-card mode-classic" type="button" data-play="classic">
+            <span class="mode-art" aria-hidden="true"><img src="assets/banana.png" width="100" height="100" alt=""><img src="assets/orange.png" width="100" height="100" alt=""></span>
+            <span class="mode-copy"><strong>Classic Sort</strong><span>Sort 20 fruit as fast as you can.</span><small id="best-classic">Personal best · —</small></span>
+            <span class="card-play"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span>
+          </button>
+          <button class="mode-card mode-memory" type="button" data-play="memory">
+            <span class="mode-art" aria-hidden="true"><img src="assets/apple.png" width="100" height="100" alt=""><img src="assets/strawberry.png" width="100" height="100" alt=""></span>
+            <span class="mode-copy"><strong>Memory Mix</strong><span>Watch the fruit. Repeat the pattern.</span><small id="best-memory">Personal best · —</small></span>
+            <span class="card-play"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <section id="game" class="game" aria-labelledby="game-title" hidden>
+      <div class="game-heading">
+        <button type="button" class="icon-btn" id="quit" aria-label="Leave run" title="Leave run"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+        <h1 id="game-title" tabindex="-1"></h1>
+        <span class="game-edition" id="game-edition"></span>
+      </div>
+      <div class="board" id="board">
+        <div class="game-hud">
+          <div class="hud-stat"><span id="time-label">Time left</span><strong id="game-time">40<span>s</span></strong></div>
+          <div class="hud-stat"><span id="score-label">Score</span><strong id="game-score">0</strong></div>
+          <div class="hud-stat hud-combo"><span id="combo-label">Combo</span><strong id="game-combo">×1</strong></div>
+        </div>
+        <div class="timer-track" id="timer-track" aria-hidden="true"><div id="timer-fill"></div></div>
+        <div class="stages" id="stages" aria-label="Course progress">
+          <span>Sort</span><span>Rule Switch</span><span>Smoothie</span>
+        </div>
+        <div class="directive" id="directive" data-stage="sort">
+          <div class="directive-copy" id="directive-copy" aria-live="polite" aria-atomic="true">
+            <span class="eyebrow" id="prompt-label"></span>
+            <h2 id="prompt-title"></h2>
+          </div>
+          <div id="prompt-visual" class="prompt-visual"></div>
+        </div>
+        <div class="fruit-grid" id="fruit-grid" aria-label="Choose a fruit"></div>
+        <p class="game-hint" id="game-hint"></p>
+        <div class="countdown" id="countdown" hidden aria-live="assertive"><strong id="countdown-number"></strong></div>
+      </div>
+    </section>
+
+    <section id="result" class="result" aria-labelledby="result-title" hidden></section>
+    <noscript><p>Turn on JavaScript to play OrangeBanana Arcade.</p></noscript>
+    <footer class="footer" id="footer"><span>OrangeBanana Arcade</span><span>Free to play · No sign-up</span></footer>
+  </main>
+
+  <dialog id="help-dialog" class="arcade-dialog" aria-labelledby="help-title">
+    <form method="dialog"><button class="icon-btn dialog-close" type="submit" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></form>
+    <h2 id="help-title">How to play</h2>
+    <p>Tap a fruit tile or use its number key. Today’s course is the same for everyone, and resets at midnight UTC.</p>
+    <ol class="how-steps">
+      <li><strong>Sort</strong><span>Match the fruit shown.</span></li>
+      <li><strong>Rule Switch</strong><span>Pick any fruit that fits the new rule.</span></li>
+      <li><strong>Smoothie</strong><span>Add the ingredients from left to right.</span></li>
+    </ol>
+    <p>Every five correct taps builds your multiplier, up to ×4. A miss costs two seconds and breaks your combo. Finish all 24 picks to turn leftover time into points.</p>
+    <form method="dialog"><button class="button purple" type="submit">Got it</button></form>
+  </dialog>
+
+  <dialog id="quit-dialog" class="arcade-dialog" aria-labelledby="quit-title">
+    <h2 id="quit-title">Leave this run?</h2>
+    <p>Your score from this attempt won’t be saved.</p>
+    <form method="dialog" class="dialog-actions">
+      <button class="button secondary" value="leave" type="submit">Leave run</button>
+      <button class="button purple" value="keep" type="submit" autofocus>Keep playing</button>
+    </form>
+  </dialog>
+
+  <dialog id="share-dialog" class="arcade-dialog" aria-labelledby="share-title">
+    <form method="dialog"><button class="icon-btn dialog-close" type="submit" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></form>
+    <h2 id="share-title">Copy your challenge</h2>
+    <p>Send this to a friend to give them the same course.</p>
+    <textarea id="share-text" aria-label="Challenge text" readonly rows="5"></textarea>
+    <form method="dialog"><button class="button purple" type="submit">Done</button></form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

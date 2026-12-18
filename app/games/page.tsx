@@ -8,6 +8,13 @@ export const metadata: Metadata = {
 
 const games = [
   {
+    slug: "orangebanana",
+    name: "OrangeBanana Arcade",
+    tagline: "Sort, switch, and blend in a 40-second daily fruit challenge. Share your score and give a friend the same course.",
+    tags: ["Arcade", "Touch", "Daily"],
+    accent: "border-accent-orange/30 from-accent-orange/15",
+  },
+  {
     slug: "print-invaders",
     name: "Print Invaders",
     tagline: "Defend the build plate! Joelbot's filament cannon vs. spool drones, nozzle crawlers and rogue Benchy boats.",
