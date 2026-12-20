@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0620">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Gnome Punch">
+<title>Gnome Punch Galaxy</title>
+<meta name="description" content="Punch the Gnome Syndicate across the galaxy and save the Christmas cookies. A mobile browser game.">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="assets/gnome.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/gnome.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bangers&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="probe"></div>
+
+<div id="stage">
+  <canvas id="game"></canvas>
+
+  <div id="ui">
+    <button id="btnPause" class="hud-btn" hidden aria-label="Pause">❚❚</button>
+
+    <!-- TITLE -->
+    <section id="title" class="screen title">
+      <div class="logo"><span class="l1">GNOME</span><span class="l2">PUNCH</span><span class="l3">GALAXY</span></div>
+      <p class="tag">The Gnome Syndicate is after your Christmas cookies.<br>Punch back, planet by planet.</p>
+      <div class="grow"></div>
+      <div class="menu-bottom">
+        <div class="stepper">
+          <button id="stPrev" class="step" aria-label="Previous stage">◀</button>
+          <div id="stLabel" class="step-label"></div>
+          <button id="stNext" class="step" aria-label="Next stage">▶</button>
+        </div>
+        <button id="btnPlay" class="btn big green">▶ PLAY</button>
+        <div class="row">
+          <button id="btnShop" class="btn gold">🛒 SHOP</button>
+          <button id="btnStats" class="btn blue">📊 STATS</button>
+          <button id="btnHelp" class="btn purple">❓ HOW</button>
+        </div>
+        <div class="row toggles"></div>
+        <div id="lifeLine" class="life"></div>
+      </div>
+    </section>
+
+    <!-- SHOP -->
+    <section id="shop" class="screen panel-screen">
+      <h2>UPGRADE SHOP</h2>
+      <div id="shopCrumbs" class="crumbs"></div>
+      <div id="shopList" class="scroll"></div>
+      <button class="btn big blue" data-back>◀ BACK</button>
+    </section>
+
+    <!-- STATS -->
+    <section id="stats" class="screen panel-screen">
+      <h2>PUNCH LEDGER</h2>
+      <div id="statsBody" class="scroll"></div>
+      <button class="btn big blue" data-back>◀ BACK</button>
+    </section>
+
+    <!-- HELP -->
+    <section id="help" class="screen panel-screen">
+      <h2>HOW TO PLAY</h2>
+      <div id="helpBody" class="scroll"></div>
+      <button class="btn big blue" data-back>◀ BACK</button>
+    </section>
+
+    <!-- PAUSE -->
+    <section id="pause" class="screen center-screen">
+      <h2>PAUSED</h2>
+      <button id="btnResume" class="btn big green">▶ RESUME</button>
+      <button id="btnRestart" class="btn gold">↻ RESTART STAGE</button>
+      <button id="btnQuit" class="btn purple">⌂ MAIN MENU</button>
+      <div class="row toggles"></div>
+    </section>
+
+    <!-- RESULT -->
+    <section id="result" class="screen center-screen">
+      <div id="resultBody"></div>
+    </section>
+  </div>
+</div>
+
+<div id="rotate"><div>↻<br>Turn your phone upright<br><small>Gnome Punch Galaxy plays in portrait</small></div></div>
+
+<script src="js/config.js"></script>
+<script src="js/save.js"></script>
+<script src="js/sfx.js"></script>
+<script src="js/art.js"></script>
+<script src="js/game.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>

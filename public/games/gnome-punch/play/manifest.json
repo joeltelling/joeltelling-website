@@ -1,0 +1,11 @@
+{
+  "name": "Gnome Punch Galaxy",
+  "short_name": "Gnome Punch",
+  "description": "Punch the Gnome Syndicate across the galaxy and save the Christmas cookies.",
+  "start_url": "./index.html",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#0b0620",
+  "theme_color": "#0b0620",
+  "icons": [{ "src": "assets/gnome.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

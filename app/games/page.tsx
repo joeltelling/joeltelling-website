@@ -8,6 +8,13 @@ export const metadata: Metadata = {
 
 const games = [
   {
+    slug: "gnome-punch",
+    name: "Gnome Punch Galaxy",
+    tagline: "Gnomes are stealing the Christmas cookies. Punch their faces across the galaxy, stack power-ups, and survive the boss who never goes down.",
+    tags: ["Arcade", "Touch", "Boss fights"],
+    accent: "border-accent-orange/30 from-accent-orange/15",
+  },
+  {
     slug: "orangebanana",
     name: "OrangeBanana Arcade",
     tagline: "Sort, switch, and blend in a 40-second daily fruit challenge. Share your score and give a friend the same course.",
