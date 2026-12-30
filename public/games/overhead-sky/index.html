@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="overhead-api-base" content="/games/overhead-sky">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <title>Overhead Sky — see what is flying over you, right now</title>
+  <meta name="description" content="Pick a spot on the map and watch live air traffic pass over it. Know when a plane will pass overhead, where to look, and what it is.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#0f2a4a">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f2a4a'/%3E%3Cpath fill='%23ffb020' d='M16 5c.9 0 1.4 1.3 1.4 2.8v5.1l8.1 5.2v2.4l-8.1-2.5-.3 5.3 2.6 2v1.6L16 25.7l-3.7 1.2v-1.6l2.6-2-.3-5.3-8.1 2.5v-2.4l8.1-5.2V7.8C14.6 6.3 15.1 5 16 5z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/games/overhead-sky/vendor/leaflet.css">
+  <link rel="stylesheet" href="/games/overhead-sky/style.css">
+</head>
+<body>
+<a class="skip-link" href="#panel-scroll">Skip to the overhead list</a>
+
+<div id="app" class="app" data-panel="open">
+  <!-- The map is the hero: everything else floats above it. -->
+  <div id="map" role="application" aria-label="Live air traffic map. Click or tap to choose where you will be standing."></div>
+
+  <!-- Search + location -->
+  <form id="search" class="searchbar glass" role="search" autocomplete="off" action="#">
+    <span class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="100%" height="100%"><rect width="32" height="32" rx="9" fill="currentColor"/><path fill="var(--accent)" d="M16 5c.9 0 1.4 1.3 1.4 2.8v5.1l8.1 5.2v2.4l-8.1-2.5-.3 5.3 2.6 2v1.6L16 25.7l-3.7 1.2v-1.6l2.6-2-.3-5.3-8.1 2.5v-2.4l8.1-5.2V7.8C14.6 6.3 15.1 5 16 5z"/></svg>
+    </span>
+    <div class="search-field">
+      <label for="q" class="sr-only">Search for a place or enter coordinates</label>
+      <input id="q" name="q" type="search" placeholder="Search a place, or paste 40.64, -73.78" spellcheck="false"
+             role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" enterkeyhint="search">
+      <ul id="search-results" class="search-results glass" role="listbox" aria-label="Search results" hidden></ul>
+    </div>
+    <button type="button" id="btn-locate" class="icon-btn" aria-label="Use my location" title="Use my location">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="7.6"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>
+    </button>
+    <button type="button" id="btn-settings" class="icon-btn" aria-label="Settings" title="Settings" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
+    </button>
+  </form>
+
+  <!-- Side panel (bottom sheet on phones) -->
+  <aside id="panel" class="panel glass" data-snap="half" aria-label="Aircraft near you">
+    <button type="button" id="grabber" class="grabber" aria-label="Resize the panel"><span></span></button>
+    <header class="panel-head">
+      <div class="head-main">
+        <h1 class="wordmark">Overhead Sky</h1>
+        <div class="status" id="status" role="status" aria-live="off">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="status-text" id="status-text">Connecting…</span>
+        </div>
+        <time id="clock" class="clock" aria-hidden="true"></time>
+        <div class="status-src" id="status-src"></div>
+      </div>
+      <button type="button" id="btn-collapse" class="icon-btn small" aria-label="Hide panel" title="Hide panel (show the whole map)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+    </header>
+
+    <div id="alert" class="alert" hidden>
+      <div class="alert-icon" aria-hidden="true">✈</div>
+      <div class="alert-body">
+        <div class="alert-title" id="alert-title"></div>
+        <div class="alert-sub" id="alert-sub"></div>
+      </div>
+      <div class="alert-count" aria-hidden="true"><span id="alert-time">0:00</span><small id="alert-unit">until overhead</small></div>
+    </div>
+    <div id="panel-scroll" class="panel-scroll" tabindex="-1">
+      <div id="notices" class="notices"></div>
+
+      <div id="alert-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+      <section id="view-list" class="view">
+        <div id="prompt" class="prompt" hidden>
+          <h2>Where will you be standing?</h2>
+          <p>Click the map to drop a pin, search for a place, or use your location. We will tell you which planes will pass over you, when, and where to look.</p>
+          <button type="button" id="btn-locate-2" class="btn primary">Use my location</button>
+        </div>
+
+        <section id="sec-overhead" aria-labelledby="h-overhead">
+          <h2 id="h-overhead" class="section-title"><span>Look up!</span><span class="chip" id="n-overhead" hidden></span></h2>
+          <p class="hint" id="hint-overhead"></p>
+          <ol id="list-overhead" class="cards"></ol>
+        </section>
+
+        <section id="sec-nearby" aria-labelledby="h-nearby">
+          <h2 id="h-nearby" class="section-title"><span>Passing nearby</span><span class="chip" id="n-nearby" hidden></span></h2>
+          <ol id="list-nearby" class="cards compact"></ol>
+          <button type="button" id="btn-more-nearby" class="btn ghost small-btn" hidden></button>
+        </section>
+      </section>
+
+      <section id="view-detail" class="view detail" hidden aria-live="off"></section>
+
+      <section class="sky-section" aria-labelledby="h-sky">
+        <h2 id="h-sky" class="section-title"><span>The sky right now</span></h2>
+        <div id="sky" class="sky"></div>
+        <p class="hint" id="sky-hint">Aircraft within about 50 km that are above your horizon. Hold the chart over your head, north at the top.</p>
+      </section>
+
+      <footer class="credits">
+        <p>Live positions: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a>, adsb.fi and OpenSky. Routes &amp; photos: adsbdb, hexdb, airport-data.com. Map data © OpenStreetMap contributors.</p>
+        <p>Positions are community-sourced and may be a few seconds old or incomplete. Not for navigation.</p>
+      </footer>
+    </div>
+  </aside>
+
+  <button type="button" id="btn-open-panel" class="pill glass" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg><span>Show panel</span>
+  </button>
+
+  <!-- Strip layout (2.4:1 or wider): the sky dome pane on the left -->
+  <div id="strip-dome" class="strip-dome" hidden role="img" aria-label="Sky dome: aircraft above your horizon, north at the top, east on the left"></div>
+
+  <!-- Map controls -->
+  <div class="map-ui" id="map-ui">
+    <div class="zoom-stack glass" role="group" aria-label="Zoom">
+      <button type="button" id="btn-zoom-in" class="map-btn flat" aria-label="Zoom in" title="Zoom in (+)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button type="button" id="btn-zoom-out" class="map-btn flat" aria-label="Zoom out to see more traffic" title="Zoom out to see more traffic (-)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+      </button>
+    </div>
+    <div class="popover-wrap">
+      <button type="button" id="btn-layers" class="map-btn glass" aria-label="Map style" title="Map style" aria-haspopup="true" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 12.5l9 5 9-5"/><path d="M3 16.5l9 5 9-5" opacity=".55"/></svg>
+      </button>
+      <div id="layers-pop" class="popover glass" hidden role="group" aria-label="Map style">
+        <label class="radio-row"><input type="radio" name="basemap" value="light"><span class="swatch sw-light" aria-hidden="true"></span><span>Light</span></label>
+        <label class="radio-row"><input type="radio" name="basemap" value="osm"><span class="swatch sw-osm" aria-hidden="true"></span><span>Streets</span></label>
+        <label class="radio-row"><input type="radio" name="basemap" value="dark"><span class="swatch sw-dark" aria-hidden="true"></span><span>Dark</span></label>
+        <label class="radio-row"><input type="radio" name="basemap" value="sat"><span class="swatch sw-sat" aria-hidden="true"></span><span>Satellite</span></label>
+        <div class="legend-inline">
+          <div class="legend-title">Route lines</div>
+          <div class="legend-lines"><span><i class="ln-solid"></i> flown</span><span><i class="ln-dash"></i> still to fly</span></div>
+        </div>
+        <div class="legend-inline">
+          <div class="legend-title">Altitude</div>
+          <div class="legend-ramp" id="legend-ramp"></div>
+          <div class="legend-ticks"><span>ground</span><span>10k</span><span>20k</span><span>30k</span><span>40k ft</span></div>
+        </div>
+      </div>
+    </div>
+    <button type="button" id="btn-ceiling" class="map-btn glass" aria-label="Sky view for a ceiling projector or TV" title="Sky view / ceiling projector (C)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17M3.5 12h17" opacity=".45"/><path d="M15.2 8.8l-2 4.4-4.4 2 2-4.4z"/></svg>
+    </button>
+    <button type="button" id="btn-fullscreen" class="map-btn glass" aria-label="Full screen" title="Full screen (F)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+    </button>
+  </div>
+
+  <div id="map-prompt" class="map-prompt glass" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0113 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg>
+    <span>Click the map to choose where you’ll be standing</span>
+  </div>
+  <div id="map-note" class="map-note glass" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- Ceiling / sky view: the whole screen is the dome (SPEC 8.3) -->
+  <div id="ceiling" class="ceiling" hidden tabindex="-1" role="region" aria-label="Sky view: live aircraft where they are in the sky above you">
+    <div id="ceiling-stage" class="ceiling-stage" role="img" aria-label="Sky dome, north at the top, east on the left"></div>
+    <div id="ceiling-hud-a" class="hud hud-a">
+      <time id="ceiling-clock" class="hud-clock"></time>
+      <div class="hud-meta">
+        <div id="ceiling-place" class="hud-place"></div>
+        <div id="ceiling-count" class="hud-count"></div>
+      </div>
+    </div>
+    <div id="ceiling-hud-b" class="hud hud-b">
+      <div id="ceiling-band" class="ceiling-band" aria-live="off"></div>
+      <div class="hud-legend" aria-hidden="true"><span>low</span><i id="ceiling-ramp"></i><span>high</span></div>
+    </div>
+    <p id="ceiling-empty" class="ceiling-empty" hidden>Choose where you are standing first: press <kbd>M</kbd> for the map and click the spot.</p>
+    <p id="ceiling-calib" class="ceiling-calib" hidden>Calibration: stand under the centre, point at a real plane and compare. Adjust with the rotate, mirror and flip controls. Press <kbd>K</kbd> to finish.</p>
+    <button type="button" id="ceiling-menu" class="cbtn ceiling-menu" aria-expanded="true" aria-controls="ceiling-bar">Controls</button>
+    <div id="ceiling-bar" class="ceiling-bar" role="toolbar" aria-label="Sky view controls">
+      <button type="button" class="cbtn" data-c="map" title="Back to the map (M)">Map</button>
+      <button type="button" class="cbtn" data-c="fs" title="Full screen (F)">Full screen</button>
+      <span class="cgroup" role="group" aria-label="Rotate the chart">
+        <button type="button" class="cbtn" data-c="rot-" aria-label="Rotate 15 degrees counter-clockwise" title="Rotate left (Shift+←)">⟲ 15°</button>
+        <output id="ceiling-rot" class="cout" aria-live="off">0°</output>
+        <button type="button" class="cbtn" data-c="rot+" aria-label="Rotate 15 degrees clockwise" title="Rotate right (Shift+→)">15° ⟳</button>
+      </span>
+      <label class="cselect"><span>Top of image faces</span>
+        <select id="ceiling-face" aria-label="Which compass direction points to the top of the projected image">
+          <option value="">custom</option><option value="0">North</option><option value="45">North-east</option><option value="90">East</option><option value="135">South-east</option>
+          <option value="180">South</option><option value="225">South-west</option><option value="270">West</option><option value="315">North-west</option>
+        </select>
+      </label>
+      <button type="button" class="cbtn" data-c="mirror" aria-pressed="false" title="Mirror left-right (H)">Mirror</button>
+      <button type="button" class="cbtn" data-c="flip" aria-pressed="false" title="Flip top-bottom (V)">Flip</button>
+      <button type="button" class="cbtn" data-c="theme" title="Colour: auto / night (red) / high contrast (N)">Colour: Auto</button>
+      <button type="button" class="cbtn" data-c="labels" title="Label detail (L)">Labels: Callsign</button>
+      <span class="cgroup" role="group" aria-label="Minimum elevation">
+        <button type="button" class="cbtn" data-c="minel-" aria-label="Lower the minimum elevation" title="[">−</button>
+        <output id="ceiling-minel" class="cout" aria-live="off">3°</output>
+        <button type="button" class="cbtn" data-c="minel+" aria-label="Raise the minimum elevation" title="]">+</button>
+      </span>
+      <label class="cselect"><span>Brightness</span><input id="ceiling-bright" type="range" min="10" max="100" step="5" value="100" aria-label="Brightness"></label>
+      <button type="button" class="cbtn" data-c="calib" aria-pressed="false" title="Calibration overlay (K)">Calibrate</button>
+      <button type="button" class="cbtn" data-c="help" title="Keyboard shortcuts (?)">?</button>
+    </div>
+  </div>
+
+  <dialog id="help" class="settings help" aria-labelledby="help-title">
+    <form method="dialog" class="settings-form">
+      <header class="settings-head"><h2 id="help-title">Keyboard shortcuts</h2>
+        <button type="submit" class="icon-btn small" aria-label="Close help"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+      <dl class="keys">
+        <div><dt><kbd>C</kbd></dt><dd>Sky view for a ceiling projector / TV</dd></div>
+        <div><dt><kbd>M</kbd></dt><dd>Back to the map</dd></div>
+        <div><dt><kbd>F</kbd></dt><dd>Full screen</dd></div>
+        <div><dt><kbd>?</kbd></dt><dd>This help</dd></div>
+        <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Rotate the sky chart 1° (with <kbd>Shift</kbd>: 15°)</dd></div>
+        <div><dt><kbd>R</kbd></dt><dd>Rotate in 90° steps</dd></div>
+        <div><dt><kbd>H</kbd> <kbd>V</kbd></dt><dd>Mirror left-right / flip top-bottom</dd></div>
+        <div><dt><kbd>N</kbd></dt><dd>Colour: auto, night (red only), high contrast</dd></div>
+        <div><dt><kbd>L</kbd></dt><dd>Label detail: off, callsign, full</dd></div>
+        <div><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Lower / raise the minimum elevation</dd></div>
+        <div><dt><kbd>K</kbd></dt><dd>Calibration overlay</dd></div>
+        <div><dt><kbd>+</kbd> <kbd>-</kbd></dt><dd>Zoom the map, or resize the dome in sky view</dd></div>
+        <div><dt><kbd>/</kbd></dt><dd>Search for a place</dd></div>
+        <div><dt><kbd>Esc</kbd></dt><dd>Close / deselect / leave sky view</dd></div>
+      </dl>
+    </form>
+  </dialog>
+
+  <dialog id="settings" class="settings" aria-labelledby="settings-title">
+    <form method="dialog" class="settings-form">
+      <header class="settings-head">
+        <h2 id="settings-title">Settings</h2>
+        <button type="submit" class="icon-btn small" aria-label="Close settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </header>
+
+      <fieldset class="field">
+        <legend>Units</legend>
+        <div class="segmented" role="radiogroup">
+          <label><input type="radio" name="units" value="km"><span>km</span></label>
+          <label><input type="radio" name="units" value="mi"><span>miles</span></label>
+          <label><input type="radio" name="units" value="nm"><span>nautical</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="field">
+        <legend>Overhead zone <small>planes passing inside this ring get the “Look up!” treatment</small></legend>
+        <div class="segmented" id="zone-options" role="radiogroup"></div>
+      </fieldset>
+
+      <fieldset class="field">
+        <legend>Map style</legend>
+        <div class="segmented four" role="radiogroup">
+          <label><input type="radio" name="basemap2" value="light"><span>Light</span></label>
+          <label><input type="radio" name="basemap2" value="osm"><span>Streets</span></label>
+          <label><input type="radio" name="basemap2" value="dark"><span>Dark</span></label>
+          <label><input type="radio" name="basemap2" value="sat"><span>Satellite</span></label>
+        </div>
+      </fieldset>
+
+      <div class="field switches">
+        <label class="switch"><input type="checkbox" id="opt-routes"><span class="track" aria-hidden="true"></span><span class="switch-label">Show routes for planes near you<small>Origin and destination lines for the “Look up!” and nearby planes</small></span></label>
+        <label class="switch"><input type="checkbox" id="opt-routes-all"><span class="track" aria-hidden="true"></span><span class="switch-label">Show routes for the 60 closest planes<small>Busy: a line for every plane close to you</small></span></label>
+        <label class="switch"><input type="checkbox" id="opt-alert"><span class="track" aria-hidden="true"></span><span class="switch-label">Beep and vibrate for imminent passes<small>Plays a short tone when a plane is under a minute from overhead</small></span></label>
+      </div>
+
+      <fieldset class="field">
+        <legend>Aircraft icon size</legend>
+        <div class="segmented" role="radiogroup">
+          <label><input type="radio" name="icon" value="0.85"><span>Small</span></label>
+          <label><input type="radio" name="icon" value="1"><span>Medium</span></label>
+          <label><input type="radio" name="icon" value="1.35"><span>Large</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="field">
+        <legend>Interface size</legend>
+        <div class="segmented five" role="radiogroup">
+          <label><input type="radio" name="ui" value="auto"><span>Auto</span></label>
+          <label><input type="radio" name="ui" value="s"><span>S</span></label>
+          <label><input type="radio" name="ui" value="m"><span>M</span></label>
+          <label><input type="radio" name="ui" value="l"><span>L</span></label>
+          <label><input type="radio" name="ui" value="xl"><span>XL</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="field">
+        <legend>Theme</legend>
+        <div class="segmented" role="radiogroup">
+          <label><input type="radio" name="theme" value="auto"><span>Auto</span></label>
+          <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+          <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="field">
+        <legend>Layout <small>The strip layout (sky dome · list · map) is made for wide, short screens such as a 2560×720 touch strip</small></legend>
+        <div class="segmented" role="radiogroup">
+          <label><input type="radio" name="layout" value="auto"><span>Auto</span></label>
+          <label><input type="radio" name="layout" value="map"><span>Map + panel</span></label>
+          <label><input type="radio" name="layout" value="strip"><span>Strip</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="field" id="dome-fields">
+        <legend>Sky dome <small>Looking up, north at the top, east on the left. For a projector aimed at the ceiling or a rear-projected screen, turn, mirror or flip it to match the room.</small></legend>
+        <label class="range-row"><span>Rotation <output id="set-rot-out">0°</output></span><input type="range" id="set-rot" min="0" max="359" step="1" aria-label="Rotation in degrees"></label>
+        <div class="segmented four" role="radiogroup" aria-label="Colour">
+          <label><input type="radio" name="domeTheme" value="auto"><span>Auto</span></label>
+          <label><input type="radio" name="domeTheme" value="night"><span>Night (red)</span></label>
+          <label><input type="radio" name="domeTheme" value="contrast"><span>Contrast</span></label>
+        </div>
+        <div class="segmented" role="radiogroup" aria-label="Label detail">
+          <label><input type="radio" name="domeLabels" value="none"><span>No labels</span></label>
+          <label><input type="radio" name="domeLabels" value="callsign"><span>Callsign</span></label>
+          <label><input type="radio" name="domeLabels" value="full"><span>Full</span></label>
+        </div>
+        <label class="range-row"><span>Hide planes below <output id="set-minel-out">3°</output></span><input type="range" id="set-minel" min="0" max="30" step="1" aria-label="Minimum elevation in degrees"></label>
+        <div class="switches">
+          <label class="switch"><input type="checkbox" id="set-mirror"><span class="track" aria-hidden="true"></span><span class="switch-label">Mirror left-right<small>Rear projection, or projecting from the other side</small></span></label>
+          <label class="switch"><input type="checkbox" id="set-flip"><span class="track" aria-hidden="true"></span><span class="switch-label">Flip top-bottom</span></label>
+          <label class="switch"><input type="checkbox" id="set-stars"><span class="track" aria-hidden="true"></span><span class="switch-label">Star field backdrop</span></label>
+        </div>
+        <button type="button" id="btn-open-ceiling" class="btn primary">Open the sky view</button>
+      </fieldset>
+
+      <div class="settings-foot">
+        <button type="button" id="btn-clear-observer" class="btn ghost">Forget my location</button>
+        <button type="submit" class="btn primary">Done</button>
+      </div>
+    </form>
+  </dialog>
+</div>
+
+<noscript><p style="padding:2rem;font-family:system-ui">Overhead Sky needs JavaScript to draw the live map.</p></noscript>
+
+<script src="/games/overhead-sky/vendor/leaflet.js"></script>
+<script src="/games/overhead-sky/geo.js"></script>
+<script src="/games/overhead-sky/planes.js"></script>
+<script src="/games/overhead-sky/skyview.js"></script>
+<script src="/games/overhead-sky/fleet.js"></script>
+<script src="/games/overhead-sky/traffic-layer.js"></script>
+<script src="/games/overhead-sky/ceiling.js"></script>
+<script src="/games/overhead-sky/app.js"></script>
+</body>
+</html>
