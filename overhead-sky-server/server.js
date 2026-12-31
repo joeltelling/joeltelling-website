@@ -6,7 +6,8 @@
  *
  * Env: PORT (8787), HOST (0.0.0.0), PUBLIC_DIR (./public), TRUST_PROXY=1,
  *      ADSBLOL_BASE / ADSBFI_BASE / OPENSKY_BASE / ADSBDB_BASE / VRS_BASE / HEXDB_BASE / NOMINATIM_BASE,
- *      HEXDB_ENABLED=1 (re-enable the hexdb.io photo fallback; OFF by default).
+ *      HEXDB_ENABLED=1 (re-enable the hexdb.io photo fallback; OFF by default),
+ *      ADSBLOL_KEY / ADSBLOL_API_KEY (optional adsb.lol API key, sent as "x-api-key" to adsb.lol only; a secret).
  */
 
 const http = require('node:http');

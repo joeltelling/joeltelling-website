@@ -28,6 +28,21 @@ function parseIntEnv(value, fallback) {
   return Number.isInteger(n) && n >= 0 && n <= 65535 ? n : fallback;
 }
 
+const API_KEY_MAX = 200;
+
+/**
+ * adsb.lol API key from ADSBLOL_KEY (alias ADSBLOL_API_KEY). Returns { key, invalid }:
+ * key = null when unset or unusable; invalid = true when something was set but is unusable (visible ASCII only,
+ * 1..200 chars: no CR/LF or other control characters, no spaces, no non-ASCII). The value is never echoed anywhere.
+ */
+function readApiKey(env) {
+  // Surrounding whitespace (a pasted trailing newline or space) is trimmed; anything odd INSIDE the value still invalidates it.
+  const raw = [env.ADSBLOL_KEY, env.ADSBLOL_API_KEY].map((v) => (typeof v === 'string' ? v.trim() : v)).find((v) => v !== undefined && v !== '');
+  if (raw === undefined) return { key: null, invalid: false };
+  const ok = typeof raw === 'string' && raw.length <= API_KEY_MAX && /^[\x21-\x7e]+$/.test(raw);
+  return ok ? { key: raw, invalid: false } : { key: null, invalid: true };
+}
+
 function stripSlash(s) {
   return String(s).replace(/\/+$/, '');
 }
@@ -73,6 +88,15 @@ function loadConfig(env = process.env, overrides = {}) {
       vrs: stripSlash(env.VRS_BASE || 'https://vrs-standing-data.adsb.lol'),
       hexdb: stripSlash(env.HEXDB_BASE || 'https://hexdb.io'),
       nominatim: stripSlash(env.NOMINATIM_BASE || 'https://nominatim.openstreetmap.org'),
+    },
+
+    // adsb.lol API key (header "x-api-key", sent to the adsb.lol host ONLY). readKey() looks at the environment on every
+    // call (nothing is stored in this object, so the key cannot leak through it); lib/upstreams.js does the rest.
+    adsblol: {
+      readKey: () => readApiKey(env),
+      rejectedRetryMs: 15 * MIN,    // 401/403 for the key: go keyless for this long, then try the key again
+      exhaustedMinS: HOUR / 1000,   // a 429 whose Retry-After is at least this long means the daily quota is used up
+      exhaustedMaxMs: 48 * HOUR,    // ... and we never believe a pause longer than this
     },
 
     upstreamTimeoutMs: 6000,
@@ -186,4 +210,4 @@ function loadConfig(env = process.env, overrides = {}) {
   return merge(base, overrides);
 }
 
-module.exports = { loadConfig, merge, parseBoolEnv, DEFAULT_PHOTO_HOSTS, HEXDB_PHOTO_HOST, DEFAULT_USER_AGENT };
+module.exports = { loadConfig, merge, readApiKey, API_KEY_MAX, parseBoolEnv, DEFAULT_PHOTO_HOSTS, HEXDB_PHOTO_HOST, DEFAULT_USER_AGENT };

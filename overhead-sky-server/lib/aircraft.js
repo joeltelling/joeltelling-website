@@ -77,6 +77,7 @@ function createAircraftService({ config, upstreams, health, limiter = null, log 
     const emptyHere = [];
     const cooling = [];
     for (const u of upstreams) {
+      if (u.pausedMs && u.pausedMs() > 0) continue; // told us its quota is gone for hours: leave it alone, others serve
       if (cooldownUntil.get(u.name) > t) cooling.push(u);
       else if (cell !== undefined && isEmptyHere(cell, u.name)) emptyHere.push(u);
       else healthy.push(u);
