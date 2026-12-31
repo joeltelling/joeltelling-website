@@ -97,6 +97,22 @@ function loadConfig(env = process.env, overrides = {}) {
       rejectedRetryMs: 15 * MIN,    // 401/403 for the key: go keyless for this long, then try the key again
       exhaustedMinS: HOUR / 1000,   // a 429 whose Retry-After is at least this long means the daily quota is used up
       exhaustedMaxMs: 48 * HOUR,    // ... and we never believe a pause longer than this
+      // The key's own limits are 20 calls / 30 s, 120 / minute, 300 / hour and 1000 / day for the WHOLE app, tile calls
+      // included. Every call made WITH the key is counted against these (smaller) numbers; when a window is full adsb.lol is
+      // skipped for that call and adsb.fi answers instead, so no mix of viewers or one hostile client can spend the key
+      // and push everybody else to adsb.fi for the rest of the hour. The margin (80 %) covers other users of the key, a
+      // second server instance (the budget is per process: a serverless deployment has one per instance) and clock drift.
+      // Not applied without a key. `wideShare`: the 7 tile calls of a zoomed-out view (> 250 nm) may only use this share
+      // of the hourly and daily budget; the rest is kept for close-up views, which are what the app is for.
+      budget: {
+        windows: [
+          { ms: 30 * 1000, max: 16 },
+          { ms: MIN, max: 90 },
+          { ms: HOUR, max: 240 },
+          { ms: 24 * HOUR, max: 800 },
+        ],
+        wideShare: 0.4,
+      },
     },
 
     upstreamTimeoutMs: 6000,
@@ -108,10 +124,22 @@ function loadConfig(env = process.env, overrides = {}) {
       minRadiusNm: 1,
       tileMaxNm: 250,        // upstream point queries are capped at this radius
       tileConcurrency: 3,
-      quantDeg: 0.05,        // cache-key grid for the centre
-      radiusStepNm: 10,      // cache-key rounding for the radius
-      ttlMs: 2500,
-      staleMs: 30000,        // how long an expired entry may still be served when all upstreams fail
+      // The circle is snapped to the shared grid / radius ladder of public/canon.js (0.05 degree centre, ladder 25..500 nm).
+      // ttlMs is how long ONE upstream answer is served: the memory cache keeps it this long, and a canonical request's
+      // response tells the CDN "s-maxage = what is left of it" (lib/api.js), so the two layers never add up. 15 s follows
+      // from the adsb.lol key limits (300 calls/hour: one watched cell must not be refreshed more than once per 12 s) and
+      // from the measured cost of old data (docs/DATA-SOURCES-AND-LIMITS.md). The client polls every 10 s (public/fleet.js).
+      ttlMs: 15000,
+      // A zoomed-out view (> 250 nm: the 280, 400 and 500 nm rungs) is fetched as 7 tile calls, so refreshing it as often as a
+      // close-up one would cost 7 times as much (about 20 calls a minute for ONE viewer, against 3 for a close-up). Its answer
+      // therefore lives 4 times longer, in the memory cache AND as the CDN's s-maxage (the page's "delayed" mark follows:
+      // Fleet.WIDE_DATA_TTL_S). On a map that shows half a continent a plane that is 1 minute old is a few pixels off.
+      wideTtlMs: 60000,
+      widePartialTtlMs: 30000, // a partial wide answer (some of the 7 tiles failed) is retried after this long, not after 2.5 s
+      emptyTtlMs: 12000,     // an EMPTY answer is kept (and cached by the CDN) a little shorter, but never under 12 s
+      partialTtlMs: 2500,    // a partial answer (some tiles failed) is retried soon and never reaches the CDN
+      cdnSwrS: 0,            // stale-while-revalidate for the CDN: 0, with a poll interval near s-maxage it would leave the client a poll behind
+      staleMs: 30000,        // how long an expired entry may still be served (stale:true, no-store) when all upstreams fail
       cooldownMs: 10000,     // an upstream that just failed is tried last for this long
       deadlineMs: 15000,     // overall budget for one (possibly tiled) upstream fetch
       maxEntries: 64,
@@ -202,7 +230,11 @@ function loadConfig(env = process.env, overrides = {}) {
       //           map every 5 s needs ~85, so 120 leaves headroom yet keeps a third of the
       //           global 180/min for everybody else.
       //   lookups adsbdb lookups actually started (cached callsigns are free).
-      limits: { aircraft: 60, routes: 60, info: 120, photo: 240, geocode: 20, misc: 120, tiles: 120, lookups: 200 },
+      //   fetches  upstream fetches started by this client, whatever their size: a request for a cell nobody has asked for
+      //           in the last 15 s. A viewer that stays put starts about 6 a minute (2 cells, 10 s poll against a 15 s answer),
+      //           one that pans around a little more; a script that walks through distinct cells to drain the shared key gets
+      //           429 after 20 a minute (cache hits and requests joining a fetch are free). Per server instance.
+      limits: { aircraft: 60, routes: 60, info: 120, photo: 240, geocode: 20, misc: 120, tiles: 120, fetches: 20, lookups: 200 },
     },
 
     shutdownGraceMs: 5000,

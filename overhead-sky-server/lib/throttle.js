@@ -30,6 +30,54 @@ class TokenBucket {
 }
 
 /**
+ * Sliding-window call budget: "at most `max` calls in any `ms` window", for several windows at once (the adsb.lol key
+ * allows 20 per 30 s, 120 per minute, 300 per hour and 1000 per day; we stay under every one of them with a margin).
+ * It NEVER waits: tryTake() answers at once, and a caller that is refused goes to another source.
+ *
+ * `lowShare` (0..1] is for low-priority calls (the 7 tile calls of a zoomed-out view): they may only be taken while the
+ * windows of `lowFromMs` and longer are less than that share used, so a wide view can never starve close-up views of the
+ * hourly / daily budget. The short windows (burst protection) apply to everybody in full.
+ * In-memory and per process: a serverless deployment has one budget per instance (see README).
+ */
+class WindowBudget {
+  constructor(windows, { now = Date.now, lowShare = 1, lowFromMs = 3600000 } = {}) {
+    this.windows = windows.map((w) => ({ ms: w.ms, max: w.max })).sort((a, b) => a.ms - b.ms);
+    this.horizon = this.windows.length ? this.windows[this.windows.length - 1].ms : 0;
+    this.now = now;
+    this.lowShare = lowShare;
+    this.lowFromMs = lowFromMs;
+    this.log = []; // epoch ms of every call taken, ascending, only as far back as the longest window
+  }
+
+  _trim(t) {
+    let i = 0;
+    while (i < this.log.length && this.log[i] <= t - this.horizon) i++;
+    if (i > 0) this.log.splice(0, i);
+  }
+
+  /** Calls taken in the last `ms` milliseconds. */
+  used(ms) {
+    const t = this.now();
+    this._trim(t);
+    let n = 0;
+    for (let i = this.log.length - 1; i >= 0 && this.log[i] > t - ms; i--) n++;
+    return n;
+  }
+
+  /** Take one call if every window has room. Returns false (and takes nothing) otherwise. */
+  tryTake({ low = false } = {}) {
+    const t = this.now();
+    this._trim(t);
+    for (const w of this.windows) {
+      const max = low && w.ms >= this.lowFromMs ? w.max * this.lowShare : w.max;
+      if (this.used(w.ms) + 1 > max) return false;
+    }
+    this.log.push(t);
+    return true;
+  }
+}
+
+/**
  * Serialises tasks and guarantees at least `minGapMs` between the *starts* of two
  * consecutive tasks (Nominatim's usage policy: max 1 request/second).
  * At most `maxQueue` tasks may be waiting; more are rejected with kind 'busy'. With an `owner`
@@ -93,4 +141,4 @@ class Cooldown {
   }
 }
 
-module.exports = { TokenBucket, SpacedQueue, Cooldown };
+module.exports = { TokenBucket, WindowBudget, SpacedQueue, Cooldown };

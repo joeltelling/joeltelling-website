@@ -4,6 +4,8 @@ const { HttpError, UpstreamError } = require('./errors');
 const { settleWithin } = require('./util');
 const { toWire } = require('./routes');
 const V = require('./validate');
+// The one snapping function of browser and server (public/canon.js; the generated Vercel bundle carries a copy at ../public/canon.js).
+const Canon = require('../public/canon.js');
 
 /**
  * HTTP handlers for /api/*. Each handler is `(ctx) => Promise<{status?, body?, headers?, raw?}>`
@@ -24,6 +26,21 @@ const V = require('./validate');
 const GEOCODE_CACHE_HIT = 'public, s-maxage=86400, stale-while-revalidate=604800, max-age=3600';
 const GEOCODE_CACHE_EMPTY = 'public, s-maxage=60, max-age=60';
 
+/**
+ * Cache-Control of a successful /api/aircraft answer.
+ *   canonical URL, complete and fresh   public, s-maxage=N, stale-while-revalidate=M, max-age=0
+ *       N = what is left of this answer's lifetime (15 s when it was just fetched, 12 s for an empty one), at least 1, so
+ *       a CDN in front of the memory cache never holds data longer than the server itself would; the browser keeps
+ *       nothing (max-age=0). M = config.aircraft.cdnSwrS, 0 by default (see lib/config.js).
+ *   anything else (non-canonical URL, partial, stale)   no-store
+ * Errors, 4xx, 429 and 5xx never get here: sendError() says "no-store".
+ */
+function aircraftCacheControl({ canonical, flags, ttlLeftMs, swrS }) {
+  if (!canonical || flags.partial || flags.stale) return 'no-store';
+  const sMaxAge = Math.max(1, Math.ceil(ttlLeftMs / 1000));
+  return `public, s-maxage=${sMaxAge}, stale-while-revalidate=${swrS}, max-age=0`;
+}
+
 function createApi({ config, aircraft, adsbdb, routeService, photo, geocoder, health, limiter = null, startedAt = Date.now() }) {
   /** Map an upstream failure to the HttpError the client sees. */
   function upstreamFailure(err, what) {
@@ -40,21 +57,33 @@ function createApi({ config, aircraft, adsbdb, routeService, photo, geocoder, he
 
   return {
     async health() {
-      return { body: { ok: true, uptimeS: Math.round((Date.now() - startedAt) / 1000), upstreams: health.snapshot() } };
+      // `now` lets a browser measure its clock offset from an answer a CDN never caches (see Fleet.syncClock).
+      return { body: { ok: true, now: Date.now(), uptimeS: Math.round((Date.now() - startedAt) / 1000), upstreams: health.snapshot() } };
     },
 
+    /**
+     * GET /api/aircraft?lat=&lon=&radiusNm=
+     * The circle is snapped (Canon.snapCircle) and the answer describes the circle actually served (center, radiusNm),
+     * which contains the requested one and may be bigger. Caching (see aircraftCacheControl): only a request whose
+     * query string is ALREADY the canonical one may be kept by a CDN, so one-off URLs can never fill it.
+     */
     async aircraft({ url, client }) {
       const q = V.parseAircraftQuery(url.searchParams, config.aircraft);
       if (q.error) throw new HttpError(400, q.error);
+      const snapped = Canon.snapCircle(q.lat, q.lon, q.radiusNm);
+      const canonical = url.search === `?${Canon.queryString(snapped)}`;
       let result;
       try {
-        result = await aircraft.get({ ...q, client });
+        result = await aircraft.get({ lat: snapped.lat, lon: snapped.lon, radiusNm: snapped.radiusNm, client });
       } catch (err) {
         throw upstreamFailure(err, 'Flight data');
       }
-      // Field order follows SPEC §2.
-      const { now, source, center, radiusNm, count, aircraft: list, ...flags } = result;
-      return { body: { now, source, center, radiusNm, clamped: q.clamped, count, aircraft: list, ...flags } };
+      // Field order follows SPEC §2. `now` is the DATA time (when the upstream answer was fetched): a cached copy keeps it.
+      const { now, source, center, radiusNm, count, aircraft: list, ttlLeftMs, ...flags } = result;
+      return {
+        body: { now, source, center, radiusNm, clamped: q.clamped, count, aircraft: list, ...flags },
+        headers: { 'Cache-Control': aircraftCacheControl({ canonical, flags, ttlLeftMs, swrS: config.aircraft.cdnSwrS }) },
+      };
     },
 
     /**
@@ -163,4 +192,4 @@ function decode(s) {
   }
 }
 
-module.exports = { createApi, GEOCODE_CACHE_HIT, GEOCODE_CACHE_EMPTY };
+module.exports = { createApi, aircraftCacheControl, GEOCODE_CACHE_HIT, GEOCODE_CACHE_EMPTY };

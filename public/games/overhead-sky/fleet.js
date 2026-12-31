@@ -2,7 +2,10 @@
  * Fleet — the data model behind the map (no DOM, UMD so it can be unit-tested in Node).
  *
  *   Fleet.viewQuery(center, corners)        map view  -> /api/aircraft query (radius derived from the view)
- *   Fleet.planQueries(view, observer)       the 1–2 requests needed per poll (view + observer neighbourhood)
+ *   Fleet.planQueries(view, observer)       the 1–2 requests needed per poll (view + observer neighbourhood); every
+ *                                           request is snapped by Canon (public/canon.js), so equal areas = equal URLs
+ *   Fleet.syncClock(store)                  one uncached /api/health call: the client-vs-server clock offset, so that a
+ *                                           response that a CDN served late still gets its true (old) data time
  *   Fleet.createPoller(opts)                coalescing poller: never overlaps, aborts stale requests,
  *                                           pauses when hidden, backs off on 429 / network errors
  *   Fleet.createStore()                     aircraft records, merged by hex, dead-reckoned every frame,
@@ -16,25 +19,41 @@
  * Units follow the rest of the app: degrees, metres, seconds; aircraft in feet / knots / ft per min.
  */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./geo.js'));
-  else root.Fleet = factory(root.Geo);
-})(typeof self !== 'undefined' ? self : this, function (Geo) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./geo.js'), require('./canon.js'));
+  else root.Fleet = factory(root.Geo, root.Canon);
+})(typeof self !== 'undefined' ? self : this, function (Geo, Canon) {
   'use strict';
 
   var NM = Geo.NM;
-  var MAX_RADIUS_NM = 500;        // hard cap of /api/aircraft
-  var MIN_RADIUS_NM = 25;
-  var OBSERVER_RADIUS_NM = 100;   // observer neighbourhood that is always covered (spec asks for >= 60 nm)
-  var POLL_MS = 5000;
+  var MAX_RADIUS_NM = Canon.MAX_RADIUS_NM;     // hard cap of /api/aircraft (500)
+  var MIN_RADIUS_NM = Canon.MIN_RADIUS_NM;     // 25
+  // Observer neighbourhood that is always covered (spec asks for >= 60 nm). 95 + the worst snap distance (2.1 nm) is still
+  // under the 100 nm rung, so the circle that is served is the 100 nm one around the snapped observer, not the 140 nm one.
+  var OBSERVER_RADIUS_NM = 95;
+  // Poll interval and data lifetime. The server keeps (and tells the CDN to keep) one upstream answer for DATA_TTL_S = 15 s
+  // (config.aircraft.ttlMs), so a faster poll would only fetch the same snapshot again, and the adsb.lol key allows ~300
+  // calls an hour. 10 s against 15 s gives a data age of 0..20 s (mean 10 s). test/server.test.js checks that DATA_TTL_S
+  // follows the server's ttlMs.
+  var POLL_MS = 10000;
+  var DATA_TTL_S = 15;
+  var STALE_DATA_S = 2 * DATA_TTL_S;      // data older than this (a CDN that misbehaves, a long outage) is shown as delayed
+  // A zoomed-out view (a circle over 250 nm: the 280, 400 and 500 nm rungs) costs 7 upstream tile calls per fetch, so the server
+  // keeps (and tells the CDN to keep) its answer 4 times longer: config.aircraft.wideTtlMs = 60 s. The poll stays at 10 s (the
+  // extra polls are CDN hits). test/server.test.js checks that WIDE_DATA_TTL_S follows the server.
+  var WIDE_RADIUS_NM = 250;               // Canon's tile limit: circles above it are tiled by the server
+  var WIDE_DATA_TTL_S = 60;
+  var WIDE_STALE_DATA_S = 2 * WIDE_DATA_TTL_S;
+  /** Age (s) above which data is shown as delayed, for the biggest circle asked for. */
+  function staleDataS(radiusNm) { return radiusNm > WIDE_RADIUS_NM ? WIDE_STALE_DATA_S : STALE_DATA_S; }
 var FETCH_TIMEOUT_MS = 12000;   // client-side deadline of every request: a hung connection must never wedge the app
 var DEFER_RECHECK_MS = 250;     // while a gesture is in progress a due poll looks again this often
 var POLL_WATCHDOG_MS = 15000;   // a whole poll (1-2 requests) that is still in flight after this long is abandoned and retried
 var REFRESH_GAP_MS = 2500;      // min gap between polls triggered by panning/zooming (server allows ~60 req/min, a poll is 1-2 requests)
-var RADIUS_LADDER = [25, 35, 50, 70, 100, 140, 200, 280, 400, 500];   // requested radii (nm): zoom changes that do not cross a rung reuse the same cache key
-var CENTER_GRID_DEG = 0.05;     // requested centres snap to the server's own 0.05 degree cache grid
+var RADIUS_LADDER = Canon.RADIUS_LADDER;   // requested radii (nm): zoom changes that do not cross a rung reuse the same URL (and CDN entry)
 var REUSE_MAX_NM = 140;         // a fetched circle up to this big is kept for any smaller view (zooming in costs no request)
 var REUSE_SLACK = 2.6;          // bigger circles are only kept while the view still needs at least 1/REUSE_SLACK of them
 var CLOCK_WINDOW_MS = 10 * 60 * 1000;
+var CLOCK_JUMP_MS = 90 * 1000;  // a response this much 'older' than the freshest one means a changed clock (wide answers are legitimately up to ~70 s old)
   var EASE_MS = 1600;             // how long a position correction is smoothed out
   var GRACE_MS = 12000;           // an aircraft missing from a response survives this long (upstream hiccups)
   var OFFVIEW_GRACE_MS = 90000;   // ...and one that is outside everything we asked for (the view shrank) this long: zooming back out must not make it vanish and reappear
@@ -47,11 +66,7 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
 
   // ---------------------------------------------------------------------------------------- queries
 
-  function snapTo(v, grid) { return round(Math.round(v / grid) * grid, 3); }
-  function ladderUp(nm) {
-    for (var i = 0; i < RADIUS_LADDER.length; i++) if (nm <= RADIUS_LADDER[i]) return RADIUS_LADDER[i];
-    return MAX_RADIUS_NM;
-  }
+  var ladderUp = Canon.ladderUp;
 
   /**
    * The query that covers the whole map view: the circle around the (grid-snapped) view centre through the farthest
@@ -61,7 +76,7 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
    * server will serve; `needNm` is the exact radius the view needs (before rounding up), used for coverage checks.
    */
   function viewQuery(center, corners) {
-    var c = { lat: snapTo(center.lat, CENTER_GRID_DEG), lon: snapTo(center.lon, CENTER_GRID_DEG) };
+    var c = Canon.snapCircle(center.lat, center.lon, MIN_RADIUS_NM);       // only the snapped centre is wanted here
     var far = 0;
     for (var i = 0; i < corners.length; i++) {
       far = Math.max(far, Geo.haversineM(c.lat, c.lon, corners[i].lat, corners[i].lon));
@@ -98,17 +113,25 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
    * The requests for one poll: the view, plus the observer's neighbourhood if the view does not already cover it.
    * Only what is needed: when the observer circle already contains the whole view (the usual case once zoomed in) the
    * view is not asked for separately, so a poll is one request instead of two.
+   *
+   * The observer query is SNAPPED like every other (Canon.snapCircle): the grid centre, the radius grown by the worst snap
+   * distance and rounded up the ladder. So the server (and the CDN) never see the exact pin, two people in the same grid
+   * cell ask for the same URL, and the circle that comes back contains the 95 nm neighbourhood, usually with a little to
+   * spare. Whatever needs the exact distance (lists, counts) filters locally.
    */
   function planQueries(view, observer) {
     if (!observer) return [view];
-    var obs = { lat: round(observer.lat, 3), lon: round(observer.lon, 3), radiusNm: OBSERVER_RADIUS_NM, role: 'observer' };
-    if (circleCovers(view, obs)) return [view];
+    var s = Canon.snapCircle(observer.lat, observer.lon, OBSERVER_RADIUS_NM);
+    var obs = { lat: s.lat, lon: s.lon, radiusNm: s.radiusNm, role: 'observer' };
+    var need = { lat: observer.lat, lon: observer.lon, radiusNm: OBSERVER_RADIUS_NM };       // what the observer really needs
+    if (circleCovers(view, need)) return [view];
     if (!view.capped && circleCovers(obs, { lat: view.lat, lon: view.lon, radiusNm: view.radiusNm })) return [obs];
     return [view, obs];
   }
 
+  /** The canonical URL of a query: snapped again (a no-op for a circle that came from viewQuery / planQueries), fixed order and format. */
   function queryUrl(q) {
-    return '/api/aircraft?lat=' + q.lat + '&lon=' + q.lon + '&radiusNm=' + Math.round(q.radiusNm);
+    return Canon.url(Canon.snapCircle(q.lat, q.lon, q.radiusNm));
   }
 
   /** Does circle `inner` lie completely inside circle `outer`? */
@@ -159,6 +182,8 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
       if (err && err.status !== undefined) throw err;
       throw HttpFail(0, 0, 'network');
     }
+    // Live data is normally fetched with cache 'no-store'. /api/aircraft is the exception ('default', passed by the poller): that mode
+    // sends no "Cache-Control: no-cache" request header, so a CDN may answer from its copy (the response says max-age=0: the BROWSER keeps nothing).
     return fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json' }, cache: cacheMode || 'no-store' }).then(function (res) {
       if (!res.ok) {
         var ra = parseFloat(res.headers.get('Retry-After'));
@@ -166,6 +191,20 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
       }
       return res.json();        // the deadline also covers reading the body
     }).then(function (v) { done(); return v; }, fail);
+  }
+
+  /**
+   * Measure the client-vs-server clock offset once, from an answer that no cache ever holds (/api/health, `now`), and give it
+   * to the store. Cheap (no upstream work) and best effort: without it the offset is learnt from /api/aircraft answers
+   * alone, which is only wrong when the very first of them was already old (a CDN copy). Resolves true / false.
+   */
+  function syncClock(store, opts) {
+    var f = (opts && opts.fetchJson) || fetchJson, now = (opts && opts.now) || Date.now;
+    return Promise.resolve().then(function () { return f('/api/health', null, 5000); }).then(function (h) {
+      if (!h || !isNum(h.now)) return false;
+      store.noteServerTime(now(), h.now);
+      return true;
+    }, function () { return false; });
   }
 
   // ------------------------------------------------------------------------------------------ poller
@@ -232,7 +271,7 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
           var err = rs[0].e || HttpFail(0);
           failures++;
           lastError = err.message || 'error'; lastStatus = err.status || 0;
-          var base = Math.min(60000, 5000 * Math.pow(2, failures - 1));
+          var base = Math.max(interval, Math.min(60000, 5000 * Math.pow(2, failures - 1)));      // a retry never comes sooner than the next regular poll would
           var wait = (err.status === 429 || err.status === 503) ? Math.max(base, 15000, (err.retryAfterS || 0) * 1000) : base;
           schedule(wait);
           emit('retry', { retryInMs: wait });
@@ -255,7 +294,8 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
 
       plan.queries.forEach(function (q, i) {
         var p;
-        try { p = Promise.resolve(fetcher(queryUrl(q), ctrl.signal)); } catch (e) { p = Promise.reject(e); }
+        // 'default' cache mode: no request-side "no-cache", so a CDN may answer this canonical URL from its copy (the browser itself keeps nothing: max-age=0)
+        try { p = Promise.resolve(fetcher(queryUrl(q), ctrl.signal, 0, 'default')); } catch (e) { p = Promise.reject(e); }
         p.then(function (v) { return { ok: true, v: v }; }, function (e) { return { ok: false, e: e }; }).then(function (r) {
           results[i] = r;
           if (--left === 0) complete(results);
@@ -286,7 +326,12 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
     self.setHidden = function (h) {
       hidden = !!h;
       if (hidden) { clear(); abortInflight(); emit('paused'); }
-      else if (started) { failures = Math.min(failures, 1); run(); }
+      else if (started) {
+        failures = Math.min(failures, 1);
+        // back from a hidden tab: poll at once, unless a poll started only a moment ago (a tab flipped back and forth must not hammer)
+        var since = now() - lastStartAt;
+        if (lastStartAt && since < refreshGap) schedule(refreshGap - since); else run();
+      }
     };
     self.state = function () { return { inflight: !!inflight, failures: failures, lastOkAt: lastOkAt, nextAt: nextAt, hidden: hidden }; };
     return self;
@@ -330,12 +375,15 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
      * every "passes overhead in N s" fire early by the skew.
      */
     var clockSamples = [];       // {at, diff}
+    var clockResets = 0;         // how often the estimate was thrown away because a response looked more than 90 s "off" (see below)
     function clockBase(receivedAt, diff, stale) {
       // a jump bigger than any plausible data age: the client clock was changed (or this is the first sample after sleep)
       var floor = Infinity, i;
       clockSamples = clockSamples.filter(function (c) { return receivedAt - c.at < CLOCK_WINDOW_MS; });
       for (i = 0; i < clockSamples.length; i++) floor = Math.min(floor, clockSamples[i].diff);
-      if (floor !== Infinity && diff - floor > 60000 && !stale) { clockSamples = []; floor = Infinity; }
+      // (a client clock that was set, OR a cache that serves a minute-old answer: the response alone cannot say which. The app
+      // asks /api/health, which no cache holds, whenever this counter moves: Fleet.syncClock.)
+      if (floor !== Infinity && diff - floor > CLOCK_JUMP_MS && !stale) { clockSamples = []; floor = Infinity; clockResets++; }
       if (!stale) { clockSamples.push({ at: receivedAt, diff: diff }); if (clockSamples.length > 40) clockSamples.shift(); floor = Math.min(floor, diff); }
       return floor === Infinity ? null : floor;
     }
@@ -346,10 +394,48 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
       if (base === null) return receivedAt;            // stale data and no clock history yet: cannot tell skew from age, treat as fresh
       return Math.min(receivedAt, s + base);
     }
+    /** Data time (client clock) of one response part {srv, recv} under the CURRENT clock estimate. */
+    function partTime(p) {
+      if (!isNum(p.srv)) return p.recv;
+      var floor = Infinity;
+      for (var i = 0; i < clockSamples.length; i++) floor = Math.min(floor, clockSamples[i].diff);
+      return floor === Infinity ? p.recv : Math.min(p.recv, p.srv + floor);
+    }
+    function refreshResponseTimes() {
+      var lr = self.lastResponse;
+      if (!lr || !lr.parts.length) return;
+      var oldest = Infinity, newest = -Infinity;
+      lr.parts.forEach(function (p) { var t = partTime(p); oldest = Math.min(oldest, t); newest = Math.max(newest, t); });
+      lr.dataAt = oldest; lr.newestAt = newest;
+    }
+
+    /**
+     * A clock sample from an answer that is NEVER cached (/api/health carries the server's `now`): it is data of age 0, so
+     * it pins the clock offset even when the very first /api/aircraft answer came out of a CDN already 14 s old (which
+     * the min-over-responses rule alone would take for fresh). Records already stored are re-based with the better offset:
+     * a cached answer then gets exactly the positions a fresh one fetched that long ago would have.
+     */
+    self.noteServerTime = function (receivedAt, serverNow) {
+      if (!isNum(receivedAt) || !isNum(serverNow)) return;
+      var floorBefore = clockBase(receivedAt, receivedAt - serverNow, false);
+      map.forEach(function (rec) {
+        if (!isNum(rec.srv)) return;
+        var t0 = Math.min(rec.recv, rec.srv + floorBefore);
+        if (t0 !== rec.t0) { rec.eff += t0 - rec.t0; rec.t0 = t0; }
+      });
+      refreshResponseTimes();
+    };
+    /** How many times the clock estimate was reset by a response that looked > 90 s off: the app re-measures it (Fleet.syncClock) when this changes. */
+    self.clockResets = function () { return clockResets; };
     /** Estimated (client clock - server clock) in ms, or null before the first response. */
     self.clockOffsetMs = function () {
       if (!clockSamples.length) return null;
       return Math.min.apply(null, clockSamples.map(function (c) { return c.diff; }));
+    };
+
+    /** Age (ms) of the data on screen = of the oldest response of the last poll, by its DATA time; null before the first response. */
+    self.dataAgeMs = function (now) {
+      return self.lastResponse ? Math.max(0, now - self.lastResponse.dataAt) : null;
     };
 
     self.position = function (rec, now) {
@@ -376,7 +462,7 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
     self.ingest = function (responses, receivedAt, opts) {
       var circles = opts && opts.circles;
       var merged = new Map();             // hex -> {ac, t0}
-      var stale = false;
+      var stale = false, parts = [];       // parts: {srv, recv} of every response of this poll (for the data age)
       responses.forEach(function (resp) {
         if (!resp || !Array.isArray(resp.aircraft)) return;
         if (resp.stale) stale = true;
@@ -385,15 +471,16 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
           if (!ac || !ac.hex || !isNum(ac.lat) || !isNum(ac.lon)) return;
           var eff = t - (isNum(ac.posAgeS) ? ac.posAgeS * 1000 : 0);        // when this fix was actually valid
           var prev = merged.get(ac.hex);
-          if (!prev || eff > prev.eff) merged.set(ac.hex, { ac: ac, t0: t, eff: eff });
+          if (!prev || eff > prev.eff) merged.set(ac.hex, { ac: ac, t0: t, eff: eff, srv: resp.now, recv: receivedAt });
         });
+        parts.push({ srv: resp.now, recv: receivedAt });
       });
 
       merged.forEach(function (m, hex) {
         var rec = map.get(hex);
         var ac = m.ac;
         if (!rec) {
-          rec = { hex: hex, ac: ac, t0: m.t0, eff: m.eff, born: receivedAt, lastSeen: receivedAt, kind: 'unknown', trail: [],
+          rec = { hex: hex, ac: ac, t0: m.t0, eff: m.eff, srv: m.srv, recv: m.recv, born: receivedAt, lastSeen: receivedAt, kind: 'unknown', trail: [],
                   dLat: ac.lat, dLon: ac.lon, dAlt: ac.altFt, dT: 0, ox: 0, oy: 0, easeStart: 0, key: '' };
           map.set(hex, rec);
         } else if (m.eff <= rec.eff) {
@@ -402,7 +489,7 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
         } else {
           // Ease: the new fix will say the aircraft is somewhere slightly different from where we drew it.
           var oldLat = rec.dLat, oldLon = rec.dLon, fresh = receivedAt - rec.dT < 1200;
-          rec.ac = ac; rec.t0 = m.t0; rec.eff = m.eff; rec.lastSeen = receivedAt;
+          rec.ac = ac; rec.t0 = m.t0; rec.eff = m.eff; rec.srv = m.srv; rec.recv = m.recv; rec.lastSeen = receivedAt;
           var np = Geo.deadReckon(ac, receivedAt, m.t0, DEAD_RECKON);
           rec.ox = 0; rec.oy = 0;
           if (fresh) {
@@ -432,7 +519,10 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
         map.delete(hex);
       });
       list = Array.from(map.values());
-      self.lastResponse = { receivedAt: receivedAt, stale: stale, count: merged.size };
+      // dataAt: when the data of the OLDEST response of this poll was true (client clock). Age on screen = now - dataAt, NOT now - receivedAt:
+      // a response that sat in a CDN for 12 s is 12 s old the moment it arrives.
+      self.lastResponse = { receivedAt: receivedAt, stale: stale, count: merged.size, parts: parts, dataAt: receivedAt, newestAt: receivedAt };
+      refreshResponseTimes();
       return map.size;
     };
 
@@ -944,6 +1034,7 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
 
   return {
     MAX_RADIUS_NM: MAX_RADIUS_NM, MIN_RADIUS_NM: MIN_RADIUS_NM, OBSERVER_RADIUS_NM: OBSERVER_RADIUS_NM, POLL_MS: POLL_MS,
+    DATA_TTL_S: DATA_TTL_S, STALE_DATA_S: STALE_DATA_S, WIDE_DATA_TTL_S: WIDE_DATA_TTL_S, WIDE_STALE_DATA_S: WIDE_STALE_DATA_S, WIDE_RADIUS_NM: WIDE_RADIUS_NM, staleDataS: staleDataS, syncClock: syncClock,
     viewQuery: viewQuery, chooseView: chooseView, planQueries: planQueries, queryUrl: queryUrl, circleCovers: circleCovers,
     RADIUS_LADDER: RADIUS_LADDER, OFFVIEW_GRACE_MS: OFFVIEW_GRACE_MS,
     fetchJson: fetchJson, withBase: withBase, createPoller: createPoller, createStore: createStore,

@@ -341,8 +341,23 @@
   function getPlan() {
     var view = Fleet.chooseView(currentView(), state.lastPlan ? state.lastPlan.queries : null);
     var queries = Fleet.planQueries(view, state.observer);
-    var key = queries.map(function (q) { return [Math.round(q.lat * 20), Math.round(q.lon * 20), Math.ceil(q.radiusNm / 10)].join(','); }).join('|');
+    var key = queries.map(function (q) { return Fleet.queryUrl(q); }).join('|');         // the canonical URLs: what is asked IS the key
     return { queries: queries, key: key, view: view };
+  }
+
+  /**
+   * Age (s) of the data on screen: now minus the DATA time of the oldest answer of the last poll (its `now` and each aircraft's
+   * posAgeS), never "when it arrived": an answer a CDN held for 12 s is 12 s old on arrival. null before the first answer.
+   */
+  function dataAgeS(now) {
+    var ms = store.dataAgeMs(now);
+    return ms === null ? null : ms / 1000;
+  }
+  /** Data older than twice the server's TTL (a CDN that does not expire, a long outage): shown as delayed, same as a stale server answer. */
+  function dataDelayed(now) {
+    var a = dataAgeS(now);
+    // a zoomed-out view (over 250 nm: 7 tile calls) is kept 4 times longer by the server and the CDN, so its threshold is too
+    return a !== null && a > Fleet.staleDataS(state.meta && state.meta.radiusNm || 0);
   }
 
   var poller = Fleet.createPoller({
@@ -351,6 +366,7 @@
       var plan = meta.plan;
       state.lastPlan = plan;
       store.ingest(responses, meta.receivedAt, { circles: plan.queries });
+      if (store.clockResets() !== clockResetsSeen) { clockResetsSeen = store.clockResets(); Fleet.syncClock(store); }     // a clock change, or a CDN serving minute-old data? ask the server
       var first = responses[0];
       state.meta = {
         source: first.source || '', stale: responses.some(function (r) { return r.stale; }), clamped: responses.some(function (r) { return r.clamped; }),
@@ -404,9 +420,17 @@
   var noteDuringZoom = (function () { var t = 0; return function () { var n = Date.now(); if (n - t > 160) { t = n; renderMapNote(); } }; })();
   map.on('zoom', noteDuringZoom);
 
+  // One cheap, never-cached call for the client-vs-server clock offset (see Fleet.syncClock): a cached /api/aircraft answer
+  // that is the first one this tab sees would otherwise be taken for fresh. Repeated after a long absence (sleep, clock change).
+  var hiddenAt = 0, clockResetsSeen = 0;
+  Fleet.syncClock(store);
   document.addEventListener('visibilitychange', function () {
     poller.setHidden(document.hidden);
-    if (!document.hidden) { tick(true); }
+    if (document.hidden) hiddenAt = Date.now();
+    else {
+      if (hiddenAt && Date.now() - hiddenAt > 60000) Fleet.syncClock(store);
+      tick(true);
+    }
   });
   window.addEventListener('online', function () { state.offline = false; poller.refresh({ force: true }); renderStatus(); renderNotices(); });
   window.addEventListener('offline', function () { state.offline = true; renderStatus(); renderNotices(); });
@@ -822,11 +846,12 @@
       if (Math.abs(p.elevationDeg - look.elevationDeg) > 8) title += ' now, then ' + elevPhrase(p.elevationDeg);
       unit = direct ? 'until overhead' : 'until closest';
     }
-    var stale = state.offline || state.poll.phase === 'retry' || state.meta.stale || (state.poll.lastOkAt && now - state.poll.lastOkAt > 20000);
-    var ageS = state.poll.lastOkAt ? Math.round((now - state.poll.lastOkAt) / 1000) : 0;
+    var stale = state.offline || state.poll.phase === 'retry' || state.meta.stale || dataDelayed(now);
+    var ageS = Math.round(dataAgeS(now) || 0);
     var sub = [ac.type ? PlaneArt.label(hit.rec.kind) + ' (' + ac.type + ')' : PlaneArt.label(hit.rec.kind), altPhrase(ac, hit.pos.altFt),
                direct ? 'passes directly overhead' : 'passes ' + fmtD(p.minGroundM) + ' ' + dirWord(p.azimuthDeg)];
     if (stale && ageS > 4) sub.push('last update ' + ageS + ' s ago');
+    else if (ageS >= 15) sub.push('data ' + ageS + ' s old');
     var wasShown2 = alertShown;
     alertShown = true;
     toggleHidden($alert, false);
@@ -1276,7 +1301,8 @@
   function renderStatus() {
     var st = $('#status'), txt = $('#status-text');
     var p = state.poll, n = store.lastResponse ? store.lastResponse.count : store.size();     // what the last answer held, not what the store still remembers off-screen
-    var age = state.poll.lastOkAt ? Math.max(0, Math.round((Date.now() - state.poll.lastOkAt) / 1000)) : null;
+    var age = dataAgeS(Date.now());                      // DATA age (see dataAgeS), not the time since the last fetch
+    if (age !== null) age = Math.round(age);
     var cls, text;
     if (state.offline) { cls = 'bad'; text = 'Offline — showing the last known positions'; }
     else if (!state.loaded && p.phase !== 'retry') { cls = 'busy'; text = 'Loading live traffic…'; }
@@ -1287,7 +1313,7 @@
       else text = (state.loaded ? 'Reconnecting' : 'Cannot reach the data feed') + ' — retrying in ' + s + ' s';
     } else if (p.phase === 'paused') { cls = 'idle'; text = 'Paused while this tab is hidden'; }
     else {
-      var stale = state.meta.stale || (age != null && age > 20);
+      var stale = state.meta.stale || dataDelayed(Date.now());
       cls = stale ? 'warn' : 'live';
       text = n + (n === 1 ? ' aircraft' : ' aircraft') + ' · ' + Geo.fmtDistance(state.meta.radiusNm * NM, settings.units).replace(/\.0$/, '') + ' radius' +
              ' · updated ' + (age == null ? '…' : age < 2 ? 'just now' : age + ' s ago') + (stale ? ' (delayed)' : '') + (state.meta.partial ? ' · partial coverage' : '');
@@ -1299,7 +1325,7 @@
       frozen ? 'Showing last data' + (age != null ? ' (' + age + ' s old)' : '') + ' from ' + state.meta.source :
       'Live data from ' + state.meta.source + (state.meta.stale ? ' (cached)' : ''));
     setAttr(st, 'title', state.meta.source ? 'Data source: ' + state.meta.source : '');
-    var dim = cls === 'bad' || cls === 'warn' || (age != null && age > 20);
+    var dim = cls === 'bad' || cls === 'warn' || dataDelayed(Date.now());
     layer.setDim(dim && state.loaded);
     document.documentElement.classList.toggle('is-stale', dim && state.loaded);
   }
@@ -1982,11 +2008,12 @@
     var obs = state.observer;
     setText($('#ceiling-place'), obs ? obs.label : 'No location chosen');
     toggleHidden($('#ceiling-empty'), !!obs);
-    var p = state.poll, age = p.lastOkAt ? Math.round((now - p.lastOkAt) / 1000) : null;
+    var p = state.poll, age = dataAgeS(now);
+    if (age !== null) age = Math.round(age);
     var n = dome ? dome.stats.drawn : 0;
     var status = state.offline ? 'offline — showing last data' : p.phase === 'retry' ? 'reconnecting — last data ' + (age != null ? age + ' s old' : '') : age != null ? 'updated ' + (age < 2 ? 'just now' : age + ' s ago') : 'loading…';
     setText($('#ceiling-count'), n + (n === 1 ? ' aircraft' : ' aircraft') + ' above ' + Math.round(domeOpts.minElevationDeg) + '° · ' + status);
-    $ceiling.classList.toggle('is-stale', state.offline || p.phase === 'retry' || (age != null && age > 20));
+    $ceiling.classList.toggle('is-stale', state.offline || p.phase === 'retry' || dataDelayed(now));
     var band = $('#ceiling-band'), nx = nextOverheadItem();
     if (nx) {
       var ac = nx.rec.ac, pp = nx.pred, name = ac.callsign || ac.reg || nx.rec.hex.toUpperCase();

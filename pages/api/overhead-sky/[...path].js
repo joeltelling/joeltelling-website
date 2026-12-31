@@ -6,6 +6,8 @@
 // The app writes its own response headers on the Node response (nothing is copied or re-set here), so its
 // Cache-Control passes through untouched: /api/geocode sends "public, s-maxage=86400, stale-while-revalidate=604800,
 // max-age=3600" for non-empty results, which Vercel's CDN honours; errors and empty answers are no-store / 60 s.
+// /api/aircraft sends "public, s-maxage=<=15, stale-while-revalidate=0, max-age=0" for a canonical URL (many viewers of
+// one area share one upstream call) and "no-store" for anything else.
 import overheadSky from '../../../overhead-sky-server/server.js';
 
 export const config = { api: { bodyParser: false, externalResolver: true }, maxDuration: 30 };

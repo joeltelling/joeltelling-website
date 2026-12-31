@@ -4,7 +4,7 @@ const { UpstreamError } = require('./errors');
 const { isOk, statusError } = require('./http');
 const { circleBBoxes } = require('./geo');
 const { normalizeAdsb, normalizeOpenSky, normalizeAll } = require('./normalize');
-const { TokenBucket, Cooldown } = require('./throttle');
+const { TokenBucket, WindowBudget, Cooldown } = require('./throttle');
 
 /**
  * Live-traffic upstream adapters, in fail-over order. Each adapter exposes
@@ -110,9 +110,24 @@ function createAircraftUpstreams({ config, http, now = Date.now }) {
     return readsbResult(res);
   }
 
+  // ---- the key's call budget ----------------------------------------------------------------------------------------
+  // Calls that carry the key are counted against windows below the key's own limits (config.adsblol.budget). It acts as
+  // adsb.lol's per-upstream "bucket" in lib/aircraft.js: a full window throws 'busy' and that call goes to adsb.fi. Without
+  // a usable key (or while the key is resting after a 401/403 or a spent quota) nothing is counted: those calls are
+  // keyless and their per-IP quota is handled by the 429 logic above.
+  const budget = new WindowBudget(lolCfg.budget.windows, { now, lowShare: lolCfg.budget.wideShare });
+  const keyInUse = () => !!lolCfg.readKey().key && rejected.remainingMs() === 0 && keyOut.remainingMs() === 0 && secureOrLoopback;
+  const lolBucket = {
+    async acquire(_maxWaitMs, { wide = false } = {}) {
+      if (!keyInUse()) return;
+      if (!budget.tryTake({ low: wide })) throw new UpstreamError('busy');
+    },
+  };
+
   const adsbLol = {
     name: 'adsb.lol',
-    bucket: null,
+    bucket: lolBucket,
+    budget,
     /** ms during which adsb.lol must not be asked at all (key AND keyless quota both used up); 0 = free to ask. */
     pausedMs: () => {
       if (!lolCfg.readKey().key) return 0; // no key: behaviour is unchanged

@@ -3,6 +3,8 @@
 const { AsyncCache } = require('./cache');
 const { UpstreamError } = require('./errors');
 const { haversineM, planTiles, NM } = require('./geo');
+// ONE snapping function for browser and server: public/canon.js (the generated Vercel bundle carries a copy at ../public/canon.js).
+const Canon = require('../public/canon.js');
 const { mapLimit } = require('./util');
 const { TokenBucket } = require('./throttle');
 
@@ -10,12 +12,13 @@ const { TokenBucket } = require('./throttle');
  * Live aircraft service: cache + coalescing + tiling + upstream fail-over.
  *
  * Request flow for get({lat, lon, radiusNm}):
- *  1. Quantise to a cache key. The centre snaps to a 0.05 degree grid and the radius is
- *     enlarged by the snap distance and rounded UP to a multiple of 10 nm, so the cached
- *     circle is always a superset of the requested one. The result is filtered back to
- *     the exact requested circle with haversine before it is returned.
- *  2. AsyncCache: fresh hit (TTL 2.5 s) -> done; otherwise ONE upstream fetch is shared by
- *     all concurrent callers; if it fails an expired entry (<= 30 s old) is served stale.
+ *  1. Snap the circle with Canon.snapCircle (public/canon.js, the same function the browser uses): centre on a
+ *     0.05 degree grid, radius grown by the worst snap distance and rounded UP a ladder 25..500 nm, so the circle
+ *     that is fetched, cached and served always contains the requested one. A canonical request maps to itself.
+ *     The served circle (not the requested one) is what the answer is filtered to and what it reports; clients
+ *     filter locally to the exact distance they care about.
+ *  2. AsyncCache: fresh hit (TTL cfg.ttlMs, 15 s; empty / partial answers shorter) -> done; otherwise ONE upstream
+ *     fetch is shared by all concurrent callers; if it fails an expired entry (<= 30 s past its TTL) is served stale.
  *  3. A fetch covers the circle with 1 (<= 250 nm) or up to 7 tiles; each tile is a point
  *     query with fail-over adsb.lol -> adsb.fi -> OpenSky, gated by a global token bucket.
  *  4. "Empty means ask again": some feeds answer a healthy ZERO for a region another feed covers
@@ -96,7 +99,7 @@ function createAircraftService({ config, upstreams, health, limiter = null, log 
    * (see the file comment). That optional second call is best effort: it only runs if the throttles
    * grant it almost at once, and if it fails or is skipped the first (empty) answer stands.
    */
-  async function queryPoint(tile, deadline) {
+  async function queryPoint(tile, deadline, wide = false) {
     let lastErr = null;
     let skippedBusy = false;
     const cell = cellOf(tile);
@@ -113,7 +116,7 @@ function createAircraftService({ config, upstreams, health, limiter = null, log 
           // Do not queue long on a throttled backup while another upstream is still untried.
           const maxWait = extra ? cfg.emptyRetryMaxWaitMs : i < order.length - 1 ? config.throttle.fallbackMaxWaitMs : config.throttle.maxWaitMs;
           try {
-            await up.bucket.acquire(maxWait);
+            await up.bucket.acquire(maxWait, { wide });
           } catch (err) {
             if (err instanceof UpstreamError && err.kind === 'busy') {
               skippedBusy = true;
@@ -164,7 +167,7 @@ function createAircraftService({ config, upstreams, health, limiter = null, log 
   /** Fetch + merge all tiles of a plan. Partial success is success; total failure throws. */
   async function load(plan) {
     const deadline = now() + cfg.deadlineMs;
-    const results = await mapLimit(plan.tiles, cfg.tileConcurrency, (tile) => queryPoint(tile, deadline));
+    const results = await mapLimit(plan.tiles, cfg.tileConcurrency, (tile) => queryPoint(tile, deadline, plan.tiles.length > 1));
     const good = results.filter((r) => r.ok).map((r) => r.value);
     if (good.length === 0) {
       const errs = results.map((r) => r.error);
@@ -191,18 +194,14 @@ function createAircraftService({ config, upstreams, health, limiter = null, log 
     return { aircraft: merged, source, partial: good.length < plan.tiles.length };
   }
 
-  /** Cache key + the (superset) circle that will actually be fetched. */
+  /** Cache key + the circle that will actually be fetched (the snapped one: see the file comment). */
   function makePlan(lat, lon, radiusNm) {
-    const snap = (v, max) => Math.max(-max, Math.min(max, Number((Math.round(v / cfg.quantDeg) * cfg.quantDeg).toFixed(4))));
-    const qLat = snap(lat, 90);
-    const qLon = snap(lon, 180);
-    const shiftNm = haversineM(lat, lon, qLat, qLon) / NM;
-    const qRadius = Math.ceil((radiusNm + shiftNm + 1e-6) / cfg.radiusStepNm) * cfg.radiusStepNm;
-    const key = `${qLat.toFixed(2)},${qLon.toFixed(2)},${qRadius}`;
+    const c = Canon.snapCircle(lat, lon, radiusNm);
+    const key = `${Canon.fmt(c.lat)},${Canon.fmt(c.lon)},${c.radiusNm}`;
     // For huge circles the 7-tile covering can only reach 2 * tileMax; the last few nm of the
     // snap margin at the very rim of a 500 nm request may then be missed (documented limit).
-    const tiles = planTiles(qLat, qLon, Math.min(qRadius, 2 * cfg.tileMaxNm), cfg.tileMaxNm);
-    return { key, tiles };
+    const tiles = planTiles(c.lat, c.lon, Math.min(c.radiusNm, 2 * cfg.tileMaxNm), cfg.tileMaxNm);
+    return { key, tiles, circle: { lat: c.lat, lon: c.lon, radiusNm: c.radiusNm } };
   }
 
   /**
@@ -218,8 +217,11 @@ function createAircraftService({ config, upstreams, health, limiter = null, log 
     const running = inflightByClient.get(client) || 0;
     if (running >= cfg.maxInflightPerClient) throw new UpstreamError('limited', 0, 2000);
     if (limiter) {
-      const verdict = limiter.check(client, 'tiles', tiles);
-      if (!verdict.ok) throw new UpstreamError('limited', 0, verdict.retryAfterS * 1000);
+      // New cells per minute first (a client walking through distinct cells), then the tile calls they cost.
+      for (const [cls, cost] of [['fetches', 1], ['tiles', tiles]]) {
+        const verdict = limiter.check(client, cls, cost);
+        if (!verdict.ok) throw new UpstreamError('limited', 0, verdict.retryAfterS * 1000);
+      }
     }
     inflightByClient.set(client, running + 1);
     return () => {
@@ -230,7 +232,10 @@ function createAircraftService({ config, upstreams, health, limiter = null, log 
   }
 
   /**
-   * @returns {Promise<{now, source, center, radiusNm, count, aircraft, partial?, stale?}>}
+   * @returns {Promise<{now, source, center, radiusNm, count, aircraft, partial?, stale?, ttlLeftMs}>}
+   *   `now` is the DATA time (when the upstream answer was fetched), not the time of this call: a cached answer keeps
+   *   its old `now`. center / radiusNm are the circle actually served (the snapped one). `ttlLeftMs` (for lib/api.js
+   *   and NOT part of the wire body) is how much longer this very answer may be reused.
    * Throws UpstreamError when no upstream could answer and nothing stale is available.
    */
   async function get({ lat, lon, radiusNm, client }) {
@@ -240,20 +245,29 @@ function createAircraftService({ config, upstreams, health, limiter = null, log 
     const release = cache.needsLoad(plan.key) ? admit(client, plan.tiles.length) : null;
     let res;
     try {
-      res = await cache.get(plan.key, async () => ({
-        value: await load(plan),
-        ttlMs: cfg.ttlMs,
-      }));
+      res = await cache.get(plan.key, async () => {
+        const value = await load(plan);
+        // empty and partial answers are not trusted for the full time (but an empty one is never kept under the
+        // 12 s the adsb.lol key budget needs: see lib/config.js)
+        // A zoomed-out view (7 tile calls) is kept 4 times longer (cfg.wideTtlMs): see lib/config.js.
+        value.ttlMs = plan.tiles.length > 1
+          ? Math.min(cfg.wideTtlMs, value.partial ? cfg.widePartialTtlMs : cfg.wideTtlMs)
+          : Math.min(cfg.ttlMs, value.partial ? cfg.partialTtlMs : value.aircraft.length === 0 ? cfg.emptyTtlMs : cfg.ttlMs);
+        return { value, ttlMs: value.ttlMs };
+      });
     } finally {
       if (release) release();
     }
     const { value, fetchedAt, stale } = res;
 
-    const maxM = radiusNm * NM;
-    const aircraft = value.aircraft.filter((ac) => haversineM(lat, lon, ac.lat, ac.lon) <= maxM);
-    const out = { now: fetchedAt, source: value.source, center: { lat, lon }, radiusNm, count: aircraft.length, aircraft };
+    const c = plan.circle;
+    const maxM = c.radiusNm * NM;
+    const aircraft = value.aircraft.filter((ac) => haversineM(c.lat, c.lon, ac.lat, ac.lon) <= maxM);
+    const out = { now: fetchedAt, source: value.source, center: { lat: c.lat, lon: c.lon }, radiusNm: c.radiusNm, count: aircraft.length, aircraft };
     if (value.partial) out.partial = true;
     if (stale) out.stale = true;
+    // Not part of the wire shape: non-enumerable, so Object.keys() / spreading the result do not see it (lib/api.js reads it by name).
+    Object.defineProperty(out, 'ttlLeftMs', { value: stale ? 0 : Math.max(0, value.ttlMs - (now() - fetchedAt)), enumerable: false });
     return out;
   }
 
