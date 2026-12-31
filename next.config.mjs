@@ -16,12 +16,27 @@ const OVERHEAD_SKY_CSP = [
 const nextConfig = {
   async rewrites() {
     return [
+      { source: "/games/dart-score", destination: "/games/dart-score/index.html" },
       { source: "/games/overhead-sky", destination: "/games/overhead-sky/index.html" },
       { source: "/games/overhead-sky/api/:path*", destination: "/api/overhead-sky/:path*" },
     ];
   },
   async headers() {
     return [
+      // Unlisted static build from the dart-score project.
+      {
+        source: "/games/dart-score/:path*",
+        headers: [
+          { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" },
+          {
+            key: "Content-Security-Policy",
+            value: "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; base-uri 'self'; form-action 'none'",
+          },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "Permissions-Policy", value: "screen-wake-lock=(self)" },
+        ],
+      },
       {
         source: "/games/overhead-sky/:path*",
         headers: [
