@@ -1,7 +1,8 @@
 'use strict';
 
 const { HttpError, UpstreamError } = require('./errors');
-const { withDeadline } = require('./util');
+const { settleWithin } = require('./util');
+const { toWire } = require('./routes');
 const V = require('./validate');
 
 /**
@@ -13,7 +14,17 @@ const V = require('./validate');
  *
  * Upstream failures are mapped to generic client messages — raw upstream text never leaks.
  */
-function createApi({ config, aircraft, adsbdb, photo, geocoder, health, limiter = null, startedAt = Date.now() }) {
+/**
+ * Place search is the one endpoint whose answer is the same for everybody and almost never changes, so the CDN in
+ * front (Vercel) may keep it: a day fresh, a week stale-while-revalidate, an hour in the browser. Only non-empty
+ * successes get that; an empty result might just be a typo or a transient Nominatim hiccup, so it is kept for a
+ * minute only. Errors (4xx / 5xx / 429) go through sendError() which sends "no-store".
+ * The per-client rate limit still runs first, so only requests that reach the function are counted.
+ */
+const GEOCODE_CACHE_HIT = 'public, s-maxage=86400, stale-while-revalidate=604800, max-age=3600';
+const GEOCODE_CACHE_EMPTY = 'public, s-maxage=60, max-age=60';
+
+function createApi({ config, aircraft, adsbdb, routeService, photo, geocoder, health, limiter = null, startedAt = Date.now() }) {
   /** Map an upstream failure to the HttpError the client sees. */
   function upstreamFailure(err, what) {
     if (err instanceof UpstreamError && err.kind === 'limited') {
@@ -46,32 +57,55 @@ function createApi({ config, aircraft, adsbdb, photo, geocoder, health, limiter 
       return { body: { now, source, center, radiusNm, clamped: q.clamped, count, aircraft: list, ...flags } };
     },
 
+    /**
+     * GET /api/routes?callsigns=A,B[&recheck=B][&v=2]
+     *   -> { routes: { CS: route | null }, info: { CS: {status, cls, reason, sources} }, errors: [CS], pending: [CS] }
+     * routes[CS] is null when there is no route; info[CS] says why (see lib/routes.js). A callsign missing from info is
+     * unresolved: `pending` = still being looked up (the lookup continues in the background, ask again shortly),
+     * `errors` = the lookup failed (retry later). `recheck` = callsigns for which the client found no fitting leg in the
+     * schedule data and wants the secondary source (adsbdb) consulted too. Clients that do not send v=2 (the first
+     * deployed front-end) get pending[] also folded into errors[], the only "retry" signal they know.
+     */
     async routes({ url, client, signal }) {
       const raw = url.searchParams.get('callsigns');
       if (raw === null) throw new HttpError(400, 'callsigns parameter is required');
       const callsigns = V.parseCallsigns(raw, config.routes.maxCallsigns);
+      const recheck = new Set(V.parseCallsigns(url.searchParams.get('recheck') || '', config.routes.maxCallsigns));
+      const modern = url.searchParams.get('v') === '2';
 
-      // Charge the client for the adsbdb lookups it actually causes (cached ones are free), so a
-      // few requests of 40 fresh callsigns cannot flood the shared adsbdb queue.
+      // Charge the client for the upstream lookups it actually causes (cached ones are free), so a
+      // few requests of 40 fresh callsigns cannot flood the shared upstream queues.
       if (limiter) {
-        const fresh = callsigns.filter((cs) => adsbdb.needsLookup(cs)).length;
+        // a re-check asks the second source as well (up to two upstream calls), so it costs double
+        const fresh = callsigns.reduce((n, cs) => n + (routeService.needsLookup(cs, recheck.has(cs)) ? (recheck.has(cs) ? 2 : 1) : 0), 0);
         const verdict = fresh > 0 ? limiter.check(client, 'lookups', fresh) : { ok: true };
         if (!verdict.ok) throw new HttpError(429, 'Too many requests', { 'Retry-After': String(verdict.retryAfterS) });
       }
 
-      // One overall deadline: callsigns still unresolved when it passes come back as null +
-      // errors[] (retried on the next poll) instead of holding the response for a minute.
-      const FAILED = Symbol('failed');
-      const results = await Promise.all(
-        callsigns.map((cs) => withDeadline(adsbdb.callsign(cs, { signal }), config.routes.deadlineMs, FAILED)),
+      // One batch deadline: callsigns still unresolved when it passes are listed in pending[] and keep running, so the
+      // next poll finds them cached instead of the whole response being held for the slowest lookup.
+      const settled = await settleWithin(
+        callsigns.map((cs) => routeService.resolve(cs, { signal, recheck: recheck.has(cs) })),
+        config.routes.deadlineMs,
       );
       const routes = {};
+      const info = {};
       const errors = [];
+      const pending = [];
       callsigns.forEach((cs, i) => {
-        routes[cs] = results[i] === FAILED ? null : results[i]; // upstream error -> null now, retried on the next request
-        if (results[i] === FAILED) errors.push(cs);
+        const o = settled[i];
+        routes[cs] = null;
+        if (o.status === 'ok') {
+          const wire = toWire(o.value);
+          routes[cs] = wire.route;
+          info[cs] = wire.info;
+        } else if (o.status === 'pending') {
+          pending.push(cs);
+        } else {
+          errors.push(cs); // upstream error: nothing cached, retried on the next request
+        }
       });
-      return { body: { routes, errors } };
+      return { body: { routes, info, errors: modern ? errors : errors.concat(pending), pending } };
     },
 
     async aircraftInfo({ params }) {
@@ -109,7 +143,8 @@ function createApi({ config, aircraft, adsbdb, photo, geocoder, health, limiter 
       const q = V.parseGeocodeQuery(url.searchParams.get('q'));
       if (!q) throw new HttpError(400, 'q must be 2 to 120 characters');
       try {
-        return { body: { results: await geocoder.search(q, { client }) }, headers: { 'Cache-Control': 'public, max-age=3600' } };
+        const results = await geocoder.search(q, { client });
+        return { body: { results }, headers: { 'Cache-Control': results.length ? GEOCODE_CACHE_HIT : GEOCODE_CACHE_EMPTY } };
       } catch (err) {
         if (err instanceof UpstreamError && (err.kind === 'busy' || err.kind === 'limited')) {
           throw new HttpError(429, 'Search is busy, retry shortly', { 'Retry-After': '3' });
@@ -128,4 +163,4 @@ function decode(s) {
   }
 }
 
-module.exports = { createApi };
+module.exports = { createApi, GEOCODE_CACHE_HIT, GEOCODE_CACHE_EMPTY };

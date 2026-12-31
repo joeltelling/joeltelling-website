@@ -28,9 +28,13 @@
     <div class="search-field">
       <label for="q" class="sr-only">Search for a place or enter coordinates</label>
       <input id="q" name="q" type="search" placeholder="Search a place, or paste 40.64, -73.78" spellcheck="false"
-             role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" enterkeyhint="search">
+             role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="q-hint" enterkeyhint="search">
+      <span id="q-hint" class="sr-only">Press Enter to search</span>
       <ul id="search-results" class="search-results glass" role="listbox" aria-label="Search results" hidden></ul>
     </div>
+    <button type="submit" id="btn-search" class="icon-btn search-go" aria-label="Search" title="Search (Enter)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></svg>
+    </button>
     <button type="button" id="btn-locate" class="icon-btn" aria-label="Use my location" title="Use my location">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="7.6"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>
     </button>
@@ -99,7 +103,7 @@
       </section>
 
       <footer class="credits">
-        <p>Live positions: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a>, adsb.fi and OpenSky. Routes &amp; photos: adsbdb, hexdb, airport-data.com. Map data © OpenStreetMap contributors.</p>
+        <p>Live positions: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a>, and adsb.fi. Routes &amp; photos: adsbdb, airport-data.com. Map data © OpenStreetMap contributors.</p>
         <p>Positions are community-sourced and may be a few seconds old or incomplete. Not for navigation.</p>
       </footer>
     </div>
@@ -335,9 +339,11 @@
 
 <script src="/games/overhead-sky/vendor/leaflet.js"></script>
 <script src="/games/overhead-sky/geo.js"></script>
+<script src="/games/overhead-sky/lookup.js"></script>
 <script src="/games/overhead-sky/planes.js"></script>
 <script src="/games/overhead-sky/skyview.js"></script>
 <script src="/games/overhead-sky/fleet.js"></script>
+<script src="/games/overhead-sky/smooth-zoom.js"></script>
 <script src="/games/overhead-sky/traffic-layer.js"></script>
 <script src="/games/overhead-sky/ceiling.js"></script>
 <script src="/games/overhead-sky/app.js"></script>

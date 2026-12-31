@@ -21,7 +21,7 @@ function sniffImage(buf) {
  * SSRF defence: a URL is only ever fetched if it passes isAllowedUrl() — https and an
  * allow-listed host (default port only). The check is applied to the first URL AND to
  * every redirect target; redirects are followed manually, at most `maxRedirects`.
- * URLs come from adsbdb/hexdb responses, never from the client.
+ * URLs come from adsbdb (and hexdb, when HEXDB_ENABLED=1) responses, never from the client.
  *
  * Cache hygiene: real photos live in a byte-bounded LRU; "no photo" answers live in a SEPARATE
  * map of tiny tombstones, so a client probing many made-up hex codes cannot flush the photos
@@ -134,26 +134,29 @@ function createPhotoService({ config, http, adsbdb, health }) {
       transient = true;
     }
 
-    // (2) hexdb.io fallback: it answers with the image URL as plain text.
-    try {
-      const path = size === 'thumb' ? 'hex-image-thumb' : 'hex-image';
-      const { status, text } = await http.getText(`${config.bases.hexdb}/${path}?hex=${hex.toUpperCase()}`, {
-        timeoutMs: Math.min(cfg.timeoutMs, deadline - Date.now()),
-        maxBytes: 4096,
-      });
-      if (status >= 500) throw new UpstreamError('status', status);
-      health.ok('hexdb');
-      if (status === 200) {
-        const candidate = text.trim();
-        if (/^(https?:\/\/|\/)\S*$/i.test(candidate)) {
-          // may be protocol-relative (//host/..) or root-relative (/static/..)
-          const img = await attempt(new URL(candidate, config.bases.hexdb + '/').href);
-          if (img) return { value: img, ttlMs: cfg.hitTtlMs };
+    // (2) hexdb.io fallback: it answers with the image URL as plain text. OFF by default (config.photo.hexdbEnabled,
+    // env HEXDB_ENABLED=1): its terms need a paid plan for a public-facing app. When off, no request is made at all.
+    if (cfg.hexdbEnabled) {
+      try {
+        const path = size === 'thumb' ? 'hex-image-thumb' : 'hex-image';
+        const { status, text } = await http.getText(`${config.bases.hexdb}/${path}?hex=${hex.toUpperCase()}`, {
+          timeoutMs: Math.min(cfg.timeoutMs, deadline - Date.now()),
+          maxBytes: 4096,
+        });
+        if (status >= 500) throw new UpstreamError('status', status);
+        health.ok('hexdb');
+        if (status === 200) {
+          const candidate = text.trim();
+          if (/^(https?:\/\/|\/)\S*$/i.test(candidate)) {
+            // may be protocol-relative (//host/..) or root-relative (/static/..)
+            const img = await attempt(new URL(candidate, config.bases.hexdb + '/').href);
+            if (img) return { value: img, ttlMs: cfg.hitTtlMs };
+          }
         }
+      } catch (err) {
+        health.fail('hexdb', err instanceof UpstreamError ? err.message : 'internal');
+        transient = true;
       }
-    } catch (err) {
-      health.fail('hexdb', err instanceof UpstreamError ? err.message : 'internal');
-      transient = true;
     }
 
     return { value: null, ttlMs: transient ? cfg.errorTtlMs : cfg.missTtlMs };

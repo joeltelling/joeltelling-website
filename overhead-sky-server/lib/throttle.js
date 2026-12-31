@@ -70,4 +70,27 @@ class SpacedQueue {
   }
 }
 
-module.exports = { TokenBucket, SpacedQueue };
+/**
+ * A provider-wide pause after the upstream asked us to back off (HTTP 429, or 503 with Retry-After).
+ * trip(retryAfterMs) pauses for that long, clamped to [minMs, maxMs]; remainingMs() says how long is left.
+ */
+class Cooldown {
+  constructor({ minMs = 15000, maxMs = 300000 } = {}, now = Date.now) {
+    this.minMs = minMs;
+    this.maxMs = maxMs;
+    this.now = now;
+    this.until = 0;
+  }
+
+  trip(retryAfterMs = 0) {
+    const ms = Math.min(this.maxMs, Math.max(this.minMs, retryAfterMs || 0));
+    this.until = Math.max(this.until, this.now() + ms);
+    return ms;
+  }
+
+  remainingMs() {
+    return Math.max(0, this.until - this.now());
+  }
+}
+
+module.exports = { TokenBucket, SpacedQueue, Cooldown };

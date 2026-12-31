@@ -38,6 +38,12 @@ class AsyncCache {
     return !(entry && this.now() < entry.expires) && !this.inflight.has(key);
   }
 
+  /** The fresh cached entry as { value, fetchedAt } (a cached null is a real answer), or null if there is none. Never loads. */
+  peek(key) {
+    const entry = this.map.get(key);
+    return entry && this.now() < entry.expires ? { value: entry.value, fetchedAt: entry.fetchedAt } : null;
+  }
+
   async get(key, loader) {
     const entry = this.map.get(key);
     const t = this.now();

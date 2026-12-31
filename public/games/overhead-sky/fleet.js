@@ -7,7 +7,9 @@
  *                                           pauses when hidden, backs off on 429 / network errors
  *   Fleet.createStore()                     aircraft records, merged by hex, dead-reckoned every frame,
  *                                           with eased corrections and an observed trail per aircraft
- *   Fleet.createRouteBook(opts)             memoised, batched /api/routes lookups
+ *   Fleet.createRouteBook(opts)             memoised, batched /api/routes lookups; .resolve() = the decision per aircraft
+ *   Fleet.classifyCallsign(cs, ac)          can this flight have a published route at all? (GA, military, short, charter ...)
+ *   Fleet.resolveRoute(entry, pos, ac)      which candidate leg fits this aircraft, with confidence and honest copy
  *   Fleet.routePlausibility(route, pos)     "is this origin→destination really this aircraft's route?"
  *   Fleet.predict(records, observer, now)   closest-approach predictions -> overhead / nearby tiers
  *
@@ -25,11 +27,17 @@
   var OBSERVER_RADIUS_NM = 100;   // observer neighbourhood that is always covered (spec asks for >= 60 nm)
   var POLL_MS = 5000;
 var FETCH_TIMEOUT_MS = 12000;   // client-side deadline of every request: a hung connection must never wedge the app
+var DEFER_RECHECK_MS = 250;     // while a gesture is in progress a due poll looks again this often
 var POLL_WATCHDOG_MS = 15000;   // a whole poll (1-2 requests) that is still in flight after this long is abandoned and retried
 var REFRESH_GAP_MS = 2500;      // min gap between polls triggered by panning/zooming (server allows ~60 req/min, a poll is 1-2 requests)
+var RADIUS_LADDER = [25, 35, 50, 70, 100, 140, 200, 280, 400, 500];   // requested radii (nm): zoom changes that do not cross a rung reuse the same cache key
+var CENTER_GRID_DEG = 0.05;     // requested centres snap to the server's own 0.05 degree cache grid
+var REUSE_MAX_NM = 140;         // a fetched circle up to this big is kept for any smaller view (zooming in costs no request)
+var REUSE_SLACK = 2.6;          // bigger circles are only kept while the view still needs at least 1/REUSE_SLACK of them
 var CLOCK_WINDOW_MS = 10 * 60 * 1000;
   var EASE_MS = 1600;             // how long a position correction is smoothed out
   var GRACE_MS = 12000;           // an aircraft missing from a response survives this long (upstream hiccups)
+  var OFFVIEW_GRACE_MS = 90000;   // ...and one that is outside everything we asked for (the view shrank) this long: zooming back out must not make it vanish and reappear
   var TRAIL_MAX = 90;
   var TRAIL_MAX_AGE_MS = 15 * 60 * 1000;
   var DEAD_RECKON = { maxDtS: 90 };
@@ -39,33 +47,64 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
 
   // ---------------------------------------------------------------------------------------- queries
 
+  function snapTo(v, grid) { return round(Math.round(v / grid) * grid, 3); }
+  function ladderUp(nm) {
+    for (var i = 0; i < RADIUS_LADDER.length; i++) if (nm <= RADIUS_LADDER[i]) return RADIUS_LADDER[i];
+    return MAX_RADIUS_NM;
+  }
+
   /**
-   * The query that covers the whole map view: the circle around the view centre through the farthest
-   * corner (+5 %). Radius is at least 25 nm and at most 500 nm (the server cap); `capped` says the
-   * view is bigger than what the server will serve.
+   * The query that covers the whole map view: the circle around the (grid-snapped) view centre through the farthest
+   * corner (+5 %), rounded UP to a rung of RADIUS_LADDER. Quantising centre and radius means that small zoom or pan
+   * changes ask for exactly the same circle (the same server cache key), so they cost nothing.
+   * Radius is at least 25 nm and at most 500 nm (the server cap); `capped` says the view is bigger than what the
+   * server will serve; `needNm` is the exact radius the view needs (before rounding up), used for coverage checks.
    */
   function viewQuery(center, corners) {
+    var c = { lat: snapTo(center.lat, CENTER_GRID_DEG), lon: snapTo(center.lon, CENTER_GRID_DEG) };
     var far = 0;
     for (var i = 0; i < corners.length; i++) {
-      far = Math.max(far, Geo.haversineM(center.lat, center.lon, corners[i].lat, corners[i].lon));
+      far = Math.max(far, Geo.haversineM(c.lat, c.lon, corners[i].lat, corners[i].lon));
     }
-    var wanted = Math.max(MIN_RADIUS_NM, Math.ceil(far / NM * 1.05));
+    var needNm = far / NM * 1.05;
+    var wanted = Math.max(MIN_RADIUS_NM, Math.ceil(needNm));
     return {
-      lat: round(center.lat, 3), lon: round(center.lon, 3),
-      radiusNm: Math.min(MAX_RADIUS_NM, wanted), wantedNm: wanted, capped: wanted > MAX_RADIUS_NM, role: 'view'
+      lat: c.lat, lon: c.lon,
+      radiusNm: wanted > MAX_RADIUS_NM ? MAX_RADIUS_NM : ladderUp(wanted), wantedNm: wanted, needNm: needNm,
+      capped: wanted > MAX_RADIUS_NM, role: 'view'
     };
   }
 
-  /** The requests for one poll: the view, plus the observer's neighbourhood if the view does not already cover it. */
-  function planQueries(view, observer) {
-    var queries = [view];
-    if (observer) {
-      var d = Geo.haversineM(view.lat, view.lon, observer.lat, observer.lon) / NM;
-      if (d + OBSERVER_RADIUS_NM > view.radiusNm) {
-        queries.push({ lat: round(observer.lat, 3), lon: round(observer.lon, 3), radiusNm: OBSERVER_RADIUS_NM, role: 'observer' });
-      }
+  /**
+   * Keep what we already fetched when it still does the job: if one of the `fetched` circles covers everything the
+   * view needs (and is not absurdly bigger than that), the view IS that circle - same centre, same radius, same
+   * request, so a zoom-in never changes the query and a small pan or zoom-out inside the covered area changes nothing.
+   */
+  function chooseView(view, fetched) {
+    if (!view || view.capped || !fetched || !fetched.length) return view;
+    var need = { lat: view.lat, lon: view.lon, radiusNm: view.needNm };
+    var best = null;
+    for (var i = 0; i < fetched.length; i++) {
+      var f = fetched[i];
+      if (!circleCovers(f, need)) continue;
+      if (f.radiusNm > Math.max(REUSE_MAX_NM, view.needNm * REUSE_SLACK)) continue;
+      if (!best || f.radiusNm < best.radiusNm) best = f;
     }
-    return queries;
+    if (!best) return view;
+    return { lat: best.lat, lon: best.lon, radiusNm: best.radiusNm, wantedNm: view.wantedNm, needNm: view.needNm, capped: false, role: 'view' };
+  }
+
+  /**
+   * The requests for one poll: the view, plus the observer's neighbourhood if the view does not already cover it.
+   * Only what is needed: when the observer circle already contains the whole view (the usual case once zoomed in) the
+   * view is not asked for separately, so a poll is one request instead of two.
+   */
+  function planQueries(view, observer) {
+    if (!observer) return [view];
+    var obs = { lat: round(observer.lat, 3), lon: round(observer.lon, 3), radiusNm: OBSERVER_RADIUS_NM, role: 'observer' };
+    if (circleCovers(view, obs)) return [view];
+    if (!view.capped && circleCovers(obs, { lat: view.lat, lon: view.lon, radiusNm: view.radiusNm })) return [obs];
+    return [view, obs];
   }
 
   function queryUrl(q) {
@@ -104,8 +143,9 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
   /**
    * fetch + JSON with abort support and a deadline; throws HttpFail for non-2xx, timeouts and network failures
    * (status 0). A caller abort (`signal`) still surfaces as an AbortError so it can be told apart from a failure.
+   * `cacheMode` defaults to 'no-store' (live data); place search passes 'default' so the browser / CDN cache may serve it.
    */
-  function fetchJson(url, signal, timeoutMs) {
+  function fetchJson(url, signal, timeoutMs, cacheMode) {
     url = withBase(url);
     var ctrl = new AbortController(), timedOut = false;
     var timer = setTimeout(function () { timedOut = true; ctrl.abort(); }, timeoutMs > 0 ? timeoutMs : FETCH_TIMEOUT_MS);
@@ -119,7 +159,7 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
       if (err && err.status !== undefined) throw err;
       throw HttpFail(0, 0, 'network');
     }
-    return fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json' }, cache: 'no-store' }).then(function (res) {
+    return fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json' }, cache: cacheMode || 'no-store' }).then(function (res) {
       if (!res.ok) {
         var ra = parseFloat(res.headers.get('Retry-After'));
         throw HttpFail(res.status, isNum(ra) ? ra : 0);
@@ -132,7 +172,9 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
 
   /**
    * opts: { getPlan() -> {queries, key}, onResult(responses, {partial, receivedAt}), onStatus(status),
-   *         fetchJson?, intervalMs?, now? }
+   *         fetchJson?, intervalMs?, now?, defer?() }
+   * defer(): return true while the user is in the middle of a zoom / pan gesture: a poll that comes due then waits
+   * (the plan would describe a view that is about to change) and runs once the view has settled.
    * status: { phase: 'idle'|'loading'|'ok'|'retry'|'paused', failures, retryInMs?, error?, status?, lastOkAt }
    *
    * Guarantees: at most one poll in flight; a trigger with a different plan aborts the stale poll;
@@ -157,7 +199,7 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
     function schedule(ms) {
       clear();
       nextAt = now() + ms;
-      timer = setTimeout(function () { timer = null; run(); }, Math.max(0, ms));
+      timer = setTimeout(function () { timer = null; if (opts.defer && opts.defer()) schedule(DEFER_RECHECK_MS); else run(); }, Math.max(0, ms));
     }
     /** Abort whatever is in flight (and forget it, so late callbacks are ignored). */
     function abortInflight() {
@@ -238,7 +280,8 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
       }
       var gap = force ? 1000 : refreshGap;
       var wait = lastOkAt || failures ? Math.max(0, gap - (now() - lastStartAt)) : 0;   // the very first poll never waits
-      if (wait > 50) schedule(wait); else run();
+      var deferred = !!(opts.defer && opts.defer());
+      if (wait > 50 || deferred) schedule(deferred ? Math.max(wait, DEFER_RECHECK_MS) : wait); else run();
     };
     self.setHidden = function (h) {
       hidden = !!h;
@@ -250,6 +293,14 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
   }
 
   // -------------------------------------------------------------------------------------------- store
+
+  function insideAny(circles, ac) {
+    for (var i = 0; i < circles.length; i++) {
+      var c = circles[i];
+      if (Geo.haversineM(c.lat, c.lon, ac.lat, ac.lon) / NM <= c.radiusNm + 3) return true;      // +3 nm: an aircraft on the rim may have just left
+    }
+    return false;
+  }
 
   /**
    * Aircraft records keyed by hex.
@@ -315,8 +366,15 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
     /** Position without any easing offset (what the aircraft is really doing now). */
     self.truePosition = function (rec, now) { return Geo.deadReckon(rec.ac, now, rec.t0, DEAD_RECKON); };
 
-    /** Merge one or more /api/aircraft responses. Returns the number of aircraft now known. */
-    self.ingest = function (responses, receivedAt) {
+    /**
+     * Merge one or more /api/aircraft responses. Returns the number of aircraft now known.
+     * opts.circles: the circles ({lat, lon, radiusNm}) these responses were asked for. An aircraft that is missing from the
+     * answer although it lies inside one of them has really gone (GRACE_MS); one that lies outside all of them is just
+     * not covered any more (the view shrank when the user zoomed in), so it is kept, dead-reckoned, for OFFVIEW_GRACE_MS
+     * and is there again, without a pop, when the user zooms back out.
+     */
+    self.ingest = function (responses, receivedAt, opts) {
+      var circles = opts && opts.circles;
       var merged = new Map();             // hex -> {ac, t0}
       var stale = false;
       responses.forEach(function (resp) {
@@ -367,7 +425,12 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
       });
 
       // forget aircraft that have been gone for a while
-      map.forEach(function (rec, hex) { if (receivedAt - rec.lastSeen > GRACE_MS) map.delete(hex); });
+      map.forEach(function (rec, hex) {
+        var age = receivedAt - rec.lastSeen;
+        if (age <= GRACE_MS) return;
+        if (circles && age <= OFFVIEW_GRACE_MS && !insideAny(circles, rec.ac)) return;
+        map.delete(hex);
+      });
       list = Array.from(map.values());
       self.lastResponse = { receivedAt: receivedAt, stale: stale, count: merged.size };
       return map.size;
@@ -378,27 +441,326 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
   }
 
   // ---------------------------------------------------------------------------------------- routes
+  //
+  // Pipeline (see docs/ROUTE-ACCURACY.md): classify the callsign (is a route even possible?) -> the server returns every
+  // CANDIDATE LEG it knows (schedule data first, adsbdb as fallback) -> per aircraft and poll, resolveRoute() picks the
+  // leg that fits where the aircraft really is, or says honestly why nothing is drawn.
 
   var CALLSIGN_RE = /^[A-Z0-9]{2,8}$/;
   var TAIL_NUMBER_RE = /^N\d[0-9A-Z]{0,5}$/;   // US general-aviation tail numbers: never in the route database
+  var AIRLINE_FORM_RE = /^[A-Z]{3}\d{1,4}[A-Z]{0,2}$/;   // ICAO airline designator + flight number
+  // Keep in step with lib/callsign.js (test/routes.test.js checks that both classify alike).
+  var BIZJET_PREFIXES = ['EJA', 'LXJ', 'VJT', 'XOJ', 'FFL', 'NJE', 'EJM', 'GAJ', 'TVS', 'JTL', 'FJS', 'ASP', 'PJS', 'CFS', 'LGT'];
+  var LIGHT_GA_TYPES = ['C150', 'C152', 'C162', 'C172', 'C175', 'C177', 'C180', 'C182', 'C185', 'C206', 'C207', 'C210', 'C310',
+    'P28A', 'P28B', 'P28R', 'P28T', 'PA24', 'PA32', 'PA34', 'PA44', 'PA46', 'SR20', 'SR22', 'S22T', 'M20P', 'M20T', 'M20J',
+    'BE33', 'BE35', 'BE36', 'BE55', 'BE58', 'DA20', 'DA40', 'DA42', 'DA62', 'AA5', 'AA1', 'RV6', 'RV7', 'RV8', 'COL3', 'COL4',
+    'R22', 'R44', 'R66', 'B06', 'B407', 'EC20', 'EC30', 'EC35', 'AS50', 'AS55', 'H500', 'ULAC', 'GLID', 'BALL'];
+  var BIZJET_SET = {}, LIGHT_SET = {};
+  BIZJET_PREFIXES.forEach(function (p) { BIZJET_SET[p] = true; });
+  LIGHT_GA_TYPES.forEach(function (p) { LIGHT_SET[p] = true; });
 
-  /** Callsigns worth asking adsbdb about. */
+  function upper(s) { return String(s == null ? '' : s).trim().toUpperCase(); }
+
+  /**
+   * What kind of flight is this callsign? 'none' | 'tail' | 'short' | 'military' | 'bizjet' | 'scheduled'.
+   * `ac` ({reg, type, category, military}) is optional but lets us recognise club / light-GA / military flights, which
+   * have no published route, so they are never looked up and the card can say why. Same rules as lib/callsign.js.
+   */
+  function classifyCallsign(callsign, ac) {
+    var cs = upper(callsign);
+    if (!CALLSIGN_RE.test(cs)) return 'none';
+    var a = ac || {};
+    if (a.military) return 'military';
+    if (TAIL_NUMBER_RE.test(cs)) return 'tail';
+    if (cs.length < 4) return 'short';
+    var reg = upper(a.reg).replace(/[^A-Z0-9]/g, '');
+    if (reg && cs === reg) return 'tail';
+    if (BIZJET_SET[cs.slice(0, 3)] === true && /\d/.test(cs)) return 'bizjet';
+    if (LIGHT_SET[upper(a.type)] === true) return 'tail';
+    var cat = upper(a.category);
+    if ((cat === 'A1' || cat === 'A7') && !AIRLINE_FORM_RE.test(cs)) return 'tail';
+    return 'scheduled';
+  }
+  function lookupClass(cls) { return cls === 'scheduled' || cls === 'bizjet'; }
+
+  /** Callsigns worth asking the server about (valid, and of a class that can have a route). */
   function routable(callsign) {
-    var c = (callsign || '').trim().toUpperCase();
-    return CALLSIGN_RE.test(c) && !TAIL_NUMBER_RE.test(c) ? c : '';
+    var c = upper(callsign);
+    return lookupClass(classifyCallsign(c)) ? c : '';
+  }
+
+  function validAirport(a) { return !!a && isNum(a.lat) && isNum(a.lon); }
+  function airportCode(a) { return (a && (a.iata || a.icao)) || '?'; }
+
+  /** Server answer for one callsign -> memo entry. `wire` = routes[cs] (or null), `info` = info[cs] (new servers only). */
+  function entryFromWire(wire, info, at) {
+    info = info || {};
+    if (!wire || !validAirport(wire.origin) || !validAirport(wire.destination)) {
+      return { state: 'none', route: null, at: at, candidates: [], cls: info.cls || '', kind: info.reason || '', consulted: info.sources || [] };
+    }
+    var list = Array.isArray(wire.candidates) && wire.candidates.length ? wire.candidates : null;
+    var cands = [];
+    if (!list) {
+      // legacy server answer: one origin/destination pair (kept as the very same object, so callers can compare identity)
+      cands.push({ origin: wire.origin, destination: wire.destination, leg: 1, legs: 1, sources: [], route: wire });
+    } else {
+      list.forEach(function (c) {
+        if (!c || !validAirport(c.origin) || !validAirport(c.destination)) return;
+        cands.push({
+          origin: c.origin, destination: c.destination, leg: c.leg || 1, legs: c.legs || 1, sources: c.sources || [],
+          route: { origin: c.origin, destination: c.destination, airline: wire.airline || '' }
+        });
+      });
+    }
+    if (!cands.length) return { state: 'none', route: null, at: at, candidates: [], cls: info.cls || '', kind: info.reason || '', consulted: info.sources || [] };
+    var used = {};
+    cands.forEach(function (c) { c.sources.forEach(function (s) { used[s] = true; }); });
+    var consulted = info.sources || Object.keys(used);
+    return {
+      state: 'ok', route: cands[0].route, at: at, candidates: cands, chain: wire.chain || null, airline: wire.airline || '',
+      source: wire.source || '', cls: info.cls || '', kind: '', consulted: consulted.length ? consulted : ['adsbdb']
+    };
+  }
+
+  // ---- geometry: which leg fits this aircraft?
+
+  var TERMINAL_M = 250000;        // within this of an end the aircraft may be vectored, holding, in a pattern
+  var FIT_XT_M = 120000;          // en route: close to the great circle ...
+  var FIT_XT_TERMINAL_M = 200000; // ... or, in the terminal area, this close
+  var FIT_HEADING_DEG = 50;       // ... and flying towards the destination (+- this)
+  var PATTERN_M = 75000;          // closer than this to an end the aircraft may fly any heading (circuit, holding, base leg)
+  var FIT_ALONG_SLACK_M = 30000;  // between the ends, give or take
+  var LONG_HAUL_FRACTION = 0.15;  // long-haul tolerance: max(400 km, 15% of the route) when flying straight at the destination
+  var LONG_HAUL_HEADING_DEG = 20;
+
+  function isMoving(pos) { return isNum(pos.trackDeg) && isNum(pos.gsKt) && pos.gsKt > 50 && !pos.onGround; }
+
+  function legMetrics(o, d, pos) {
+    var xt = Geo.crossTrackM({ lat: o.lat, lon: o.lon }, { lat: d.lat, lon: d.lon }, { lat: pos.lat, lon: pos.lon });
+    var dT = null;
+    if (isMoving(pos)) dT = Math.abs(Geo.norm180(pos.trackDeg - Geo.bearingDeg(pos.lat, pos.lon, d.lat, d.lon)));
+    return {
+      dO: Geo.haversineM(pos.lat, pos.lon, o.lat, o.lon),
+      dD: Geo.haversineM(pos.lat, pos.lon, d.lat, d.lon),
+      total: Geo.haversineM(o.lat, o.lon, d.lat, d.lon),
+      cross: Math.abs(xt.crossM), along: xt.alongM, dT: dT
+    };
+  }
+
+  /** STRICT test ("the aircraft is on this leg"): between the ends, and close to the line and heading the right way. */
+  function legFits(m) {
+    var near = Math.min(m.dO, m.dD) < TERMINAL_M;
+    if (m.total < 20000) return near;                        // a round trip to the same field
+    if (m.along < -FIT_ALONG_SLACK_M || m.along > m.total + FIT_ALONG_SLACK_M) return false;
+    if (near) {
+      if (m.cross > FIT_XT_TERMINAL_M) return false;
+      // out of the circuit area the aircraft must still be flying towards the destination: a reverse-direction or
+      // other-destination flight 75..250 km from an airport is not "on" this leg just because it is near an end
+      return m.dT === null || Math.min(m.dO, m.dD) < PATTERN_M || m.dT <= FIT_HEADING_DEG;
+    }
+    return m.cross <= FIT_XT_M && (m.dT === null || m.dT <= FIT_HEADING_DEG);
+  }
+
+  /** LOOSE test (the historical rules + a long-haul tolerance); see routePlausibility(). */
+  function legAccepts(m) {
+    if (m.dO < 30000 || m.dD < 30000) return { ok: true, reason: 'near an airport' };
+    if (m.total < 20000) return m.dO > 400000 ? { ok: false, reason: 'far from the airport' } : { ok: true, reason: '' };
+    var xtMax = 400000;
+    // an oceanic / jet-stream routing can run far off the great circle while flying straight at the destination
+    if (m.dT !== null && m.dT <= LONG_HAUL_HEADING_DEG) xtMax = Math.max(xtMax, LONG_HAUL_FRACTION * m.total);
+    if (m.cross > xtMax) return { ok: false, reason: 'off the route by ' + Math.round(m.cross / 1000) + ' km' };
+    if (m.along < -250000 || m.along > m.total + 250000) return { ok: false, reason: 'beyond the ends of the route' };
+    if (m.dT !== null && m.dO > 150000 && m.dD > 150000 && m.dT > 100) return { ok: false, reason: 'heading away from the destination' };
+    return { ok: true, reason: '' };
   }
 
   /**
-   * Batched, memoised route lookups. entry = { state: 'pending'|'ok'|'none'|'error', route, at }
+   * Plausibility of a route for an aircraft at `pos` ({lat, lon, trackDeg, gsKt, onGround}).
+   * A route is rejected (stale / mismatched callsign reuse) when the aircraft is
+   *   - more than 400 km off the origin→destination great circle (more on a long-haul leg it is flying straight along:
+   *     max(400 km, 15% of the route) when its track is within 20° of the bearing to the destination), or
+   *   - more than 250 km beyond either end along that circle, or
+   *   - flying more than 100° away from the bearing to the destination while far (> 150 km) from both ends.
+   * Aircraft within 30 km of either airport are always accepted (taxi, take-off, approach and go-arounds).
+   * Returns { ok, reason }.
+   */
+  function routePlausibility(route, pos) {
+    var o = route && route.origin, d = route && route.destination;
+    if (!o || !d || !isNum(o.lat) || !isNum(o.lon) || !isNum(d.lat) || !isNum(d.lon)) return { ok: false, reason: 'incomplete route' };
+    return legAccepts(legMetrics(o, d, pos));
+  }
+
+  /** Does the climb / descent contradict being at this end of the leg? (a departing leg should not be descending at its origin) */
+  function phaseMismatch(m, pos) {
+    if (!isNum(pos.vsFpm) || Math.abs(pos.vsFpm) < 500 || pos.onGround || Math.min(m.dO, m.dD) >= TERMINAL_M) return 0;
+    if (m.dO <= m.dD) return pos.vsFpm < 0 ? 1 : 0;        // nearer the origin: it should be climbing out, not descending
+    return pos.vsFpm > 0 ? 1 : 0;                           // nearer the destination: it should be coming down
+  }
+
+  /**
+   * Pick the candidate leg that fits the aircraft.
+   *   best STRICT fit  -> confidence 'high' (both data sources list the leg) or 'medium' (one source)
+   *   else best LOOSE  -> confidence 'low' (drawn as approximate)
+   *   else none        -> { leg: null, reason: why the closest candidate was rejected }
+   * Strict fits are ranked by: phase consistency (climb / descent vs. which end), sources listing the leg, heading,
+   * then distance from the line. That is what resolves out-and-back numbers (ATL>SAT vs SAT>ATL) near the same airport.
+   */
+  function chooseLeg(candidates, pos) {
+    var fits = [], loose = [], bestReject = null;
+    candidates.forEach(function (c) {
+      var m = legMetrics(c.origin, c.destination, pos);
+      var item = { c: c, m: m, phase: phaseMismatch(m, pos), n: c.sources.length };
+      if (legFits(m)) { fits.push(item); return; }
+      var acc = legAccepts(m);
+      if (acc.ok) loose.push(item);
+      else if (!bestReject || m.cross < bestReject.m.cross) { item.reason = acc.reason; bestReject = item; }
+    });
+    function rank(a, b) {
+      return (a.phase - b.phase) || (b.n - a.n) || ((a.m.dT === null ? 90 : a.m.dT) - (b.m.dT === null ? 90 : b.m.dT)) || (a.m.cross - b.m.cross);
+    }
+    if (fits.length) {
+      fits.sort(rank);
+      var f = fits[0];
+      return { leg: f.c, confidence: f.n >= 2 ? 'high' : 'medium', reason: '' };
+    }
+    if (loose.length) {
+      loose.sort(rank);
+      return { leg: loose[0].c, confidence: 'low', reason: '' };
+    }
+    return { leg: null, confidence: null, reason: bestReject ? bestReject.reason : '' };
+  }
+
+  // ---- what to say
+
+  var COPY = {
+    'general-aviation': 'Private / general aviation flight: no flight plan is published.',
+    charter: 'Charter / fractional-ownership jet: these flights have no regular schedule.',
+    military: 'Military aircraft: routes are not published.',
+    'no-callsign': 'No callsign broadcast, so no route can be looked up.',
+    'not-on-file': 'No route on file for this callsign.',
+    pending: 'Looking up the route…',
+    rechecking: 'Checking a second source for the route…',
+    busy: 'Route service is busy, will retry.'
+  };
+  var MISMATCH_SHORT = 'Route on file does not match this flight';
+
+  function pairLabel(o, d) { return airportCode(o) + ' → ' + airportCode(d); }
+
+  /** "ATL → SAT → ATL" for a multi-stop number, "BOS → SEA" for a plain pair. */
+  function chainLabel(entry) {
+    var c = entry.candidates;
+    if (!c.length) return '';
+    var vrs = c.filter(function (x) { return x.legs > 1 && x.sources.indexOf('vrs') >= 0; });
+    if (vrs.length) {
+      var parts = [airportCode(vrs[0].origin)];
+      vrs.forEach(function (x) { parts.push(airportCode(x.destination)); });
+      return parts.join(' → ');
+    }
+    return pairLabel(c[0].origin, c[0].destination);
+  }
+
+  var SOURCE_NOTE = {
+    vrs: 'From airline schedule data (VRS standing data, open data).',
+    adsbdb: 'From the adsbdb flight-route database.',
+    'vrs+adsbdb': 'Schedule data and the adsbdb route database agree.'
+  };
+
+  function sourceOf(leg) {
+    var v = leg.sources.indexOf('vrs') >= 0, a = leg.sources.indexOf('adsbdb') >= 0;
+    return v && a ? 'vrs+adsbdb' : v ? 'vrs' : a ? 'adsbdb' : '';
+  }
+
+  function noneDecision(kind, extra) {
+    var d = { state: 'none', route: null, kind: kind, reason: '', confidence: null, approximate: false, source: '', leg: 0, legs: 0, chain: null,
+      onFile: [], label: '', short: '', note: '', message: COPY[kind] || COPY['not-on-file'], needsRecheck: false };
+    for (var k in extra) d[k] = extra[k];
+    return d;
+  }
+
+  /**
+   * THE decision for one aircraft: what to draw and what to say. Pure; call it every poll.
+   *   entry   a route-book entry (or null: not looked up yet / never will be)
+   *   pos     { lat, lon, trackDeg, gsKt, vsFpm, onGround }
+   *   ac      { callsign, reg, type, category, military } (optional; only used to explain why there is no route)
+   * Returns {
+   *   state   'ok' (a leg fits: draw `route`) | 'mismatch' (data exists but none fits this flight) | 'pending' | 'none',
+   *   route   { origin, destination, airline } when ok, else null (a stable object: same leg -> same reference),
+   *   kind    why there is no route: 'general-aviation' | 'charter' | 'military' | 'no-callsign' | 'not-on-file'
+   *           (state none) or 'rechecking' | 'busy' | '' (state pending) or 'charter' | '' (mismatch),
+   *   confidence 'high' | 'medium' | 'low' (ok only; low = approximate, draw dashed / say so), approximate (confidence low),
+   *   source  'vrs' | 'adsbdb' | 'vrs+adsbdb' (ok), leg / legs / chain (multi-stop numbers),
+   *   reason  geometric detail of a mismatch ("off the route by 698 km"), onFile = the routes on file,
+   *   label   "ATL → SAT" (ok),  short  one line for a list card ('' = show nothing),  message  the sentence for the detail card,
+   *   note    small print for a tooltip (source, leg),  needsRecheck  the second source has not been asked yet
+   * }
+   */
+  function resolveRoute(entry, pos, ac) {
+    ac = ac || {};
+    var cls = classifyCallsign(ac.callsign, ac);
+    if (cls === 'none') return noneDecision('no-callsign');
+    if (cls === 'military') return noneDecision('military');
+    if (cls === 'tail' || cls === 'short') return noneDecision('general-aviation');
+    if (!entry || entry.state === 'pending') return noneDecision('', { state: 'pending', message: COPY.pending });
+    if (entry.state === 'error') {
+      var busy = !entry.pendingServer && entry.fails >= 3;     // after three failed tries say so, before that just "looking up"
+      return noneDecision(busy ? 'busy' : '', { state: 'pending', message: busy ? COPY.busy : COPY.pending });
+    }
+    if (entry.state === 'none') {
+      var k = entry.kind === 'charter' || cls === 'bizjet' ? 'charter' : entry.kind === 'general-aviation' ? 'general-aviation' : 'not-on-file';
+      return noneDecision(k);
+    }
+
+    var pick = chooseLeg(entry.candidates, pos);
+    var recheck = entry.consulted.indexOf('vrs') >= 0 && entry.consulted.indexOf('adsbdb') < 0;
+    if (!pick.leg) {
+      var onFile = [chainLabel(entry)];
+      entry.candidates.forEach(function (c) {
+        var l = pairLabel(c.origin, c.destination);
+        if (c.legs === 1 && onFile.indexOf(l) < 0) onFile.push(l);
+      });
+      var lbl = onFile[0];
+      var bizjet = cls === 'bizjet';
+      return noneDecision(bizjet ? 'charter' : '', {
+        state: 'mismatch', kind: bizjet ? 'charter' : '', reason: pick.reason, onFile: onFile, short: MISMATCH_SHORT, needsRecheck: recheck,
+        message: bizjet
+          ? 'Charter / fractional-ownership flights have no regular schedule, so the route on file (' + lbl + ') is probably an old trip. Showing the track so far instead.'
+          : 'The route on file (' + lbl + ') does not match this flight: the flight number is probably used for a different trip today. Showing the track so far instead.'
+      });
+    }
+    var leg = pick.leg, src = sourceOf(leg);
+    var label = pairLabel(leg.origin, leg.destination);
+    var approx = pick.confidence === 'low';
+    var note = SOURCE_NOTE[src] || '';
+    if (leg.legs > 1) note = 'Leg ' + leg.leg + ' of ' + leg.legs + ' of this flight number (' + chainLabel(entry) + '). ' + note;
+    return {
+      state: 'ok', route: leg.route, kind: '', reason: '', confidence: pick.confidence, approximate: approx, source: src,
+      leg: leg.leg, legs: leg.legs, chain: entry.chain, onFile: [], label: label, short: approx ? label + ' (approximate)' : label,
+      note: note.trim(), message: approx ? label + ' (approximate: the aircraft is not exactly on this route)' : label,
+      needsRecheck: recheck && approx
+    };
+  }
+
+  /**
+   * Batched, memoised route lookups. entry = { state: 'pending'|'ok'|'none'|'error', route, at, ... } (see entryFromWire)
    * opts: { fetchJson?, onChange(), now? }
+   *
+   *   request(items)   priority-ordered callsigns; an item is a callsign string or { key|callsign, ac } (the aircraft
+   *                    lets us skip flights that cannot have a route: light GA, military)
+   *   get(callsign)    the memo entry
+   *   resolve(item, pos)  the decision for one aircraft (resolveRoute + 15 s hysteresis + a second-source recheck when
+   *                    no schedule leg fits). item = { hex, callsign|key, ac }. This is what the UI should call.
    */
   function createRouteBook(opts) {
     var now = opts.now || Date.now;
     var fetcher = opts.fetchJson || function (url) { return fetchJson(url); };
     var entries = new Map();
     var wanted = [];            // priority-ordered callsigns
+    var rechecks = new Set();   // callsigns whose second source (adsbdb) should be asked
+    var verdicts = new Map();   // hex|callsign -> { decision, badSince }
     var running = false;
-    var NONE_TTL = 20 * 60 * 1000, ERROR_TTL = 45 * 1000, OK_TTL = 6 * 3600 * 1000, MAX_ENTRIES = 600;
+    var NONE_TTL = 20 * 60 * 1000, ERROR_TTL = 45 * 1000, PENDING_TTL = 6 * 1000, OK_TTL = 6 * 3600 * 1000, MAX_ENTRIES = 600;
+    var HOLD_MS = 15000;        // an 'ok' route is only dropped after it has failed to fit for this long (3 polls)
+    var RECHECK_BACKOFF_MS = 60 * 1000, MAX_VERDICTS = 1500;
     var blockedUntil = 0;
 
     function needs(cs) {
@@ -406,7 +768,7 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
       if (!e) return true;
       if (e.state === 'pending') return false;
       var age = now() - e.at;
-      return (e.state === 'ok' && age > OK_TTL) || (e.state === 'none' && age > NONE_TTL) || (e.state === 'error' && age > ERROR_TTL);
+      return (e.state === 'ok' && age > OK_TTL) || (e.state === 'none' && age > NONE_TTL) || (e.state === 'error' && age > (e.retryMs || ERROR_TTL));
     }
 
     /** Long sessions (TV / strip use) see thousands of callsigns: keep the memo bounded, newest entries win. */
@@ -420,21 +782,47 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
 
     function flush() {
       if (running || now() < blockedUntil) return;
-      var batch = [];
+      var batch = [], recheck = [];
       for (var i = 0; i < wanted.length && batch.length < 40; i++) if (needs(wanted[i])) batch.push(wanted[i]);
+      rechecks.forEach(function (cs) {
+        var e = entries.get(cs);
+        if (!e || e.state !== 'ok' || e.recheck !== 'wanted') { rechecks.delete(cs); return; }
+        if (batch.indexOf(cs) < 0 && batch.length < 40) batch.push(cs);
+        if (batch.indexOf(cs) >= 0) recheck.push(cs);
+      });
       if (!batch.length) return;
       running = true;
-      batch.forEach(function (cs) { entries.set(cs, { state: 'pending', route: null, at: now() }); });
-      fetcher('/api/routes?callsigns=' + encodeURIComponent(batch.join(','))).then(function (data) {
-        var errs = new Set((data && data.errors) || []);
+      var before = {};
+      batch.forEach(function (cs) {
+        var e = entries.get(cs);
+        if (recheck.indexOf(cs) >= 0) { e.recheck = 'running'; before[cs] = e; }            // keep the schedule data while asking
+        else entries.set(cs, { state: 'pending', route: null, at: now(), fails: (e && e.fails) || 0 });
+      });
+      var url = '/api/routes?callsigns=' + encodeURIComponent(batch.join(',')) + (recheck.length ? '&recheck=' + encodeURIComponent(recheck.join(',')) : '') + '&v=2';
+      fetcher(url).then(function (data) {
+        var errs = new Set((data && data.errors) || []), pend = new Set((data && data.pending) || []);
+        var info = (data && data.info) || {};
+        var t = now();
         batch.forEach(function (cs) {
-          var r = data && data.routes ? data.routes[cs] : null;
-          if (errs.has(cs)) entries.set(cs, { state: 'error', route: null, at: now() });
-          else if (r && r.origin && r.destination) entries.set(cs, { state: 'ok', route: r, at: now() });
-          else entries.set(cs, { state: 'none', route: null, at: now() });
+          var old = before[cs];
+          if (errs.has(cs) || pend.has(cs)) {
+            if (old) { old.recheck = ''; old.recheckAfter = t + (pend.has(cs) && !errs.has(cs) ? PENDING_TTL : RECHECK_BACKOFF_MS); rechecks.delete(cs); return; }
+            var stillRunning = pend.has(cs) && !errs.has(cs);       // the server is still looking: not a failure, ask again soon
+            entries.set(cs, { state: 'error', route: null, at: t, pendingServer: stillRunning, retryMs: stillRunning ? PENDING_TTL : ERROR_TTL,
+              fails: ((entries.get(cs) || {}).fails || 0) + (stillRunning ? 0 : 1) });
+            return;
+          }
+          var e = entryFromWire(data && data.routes ? data.routes[cs] : null, info[cs], t);
+          if (old) { e.recheck = 'done'; rechecks.delete(cs); }
+          entries.set(cs, e);
         });
       }, function (err) {
-        batch.forEach(function (cs) { entries.set(cs, { state: 'error', route: null, at: now() }); });
+        var t = now();
+        batch.forEach(function (cs) {
+          var old = before[cs];
+          if (old) { old.recheck = ''; old.recheckAfter = t + RECHECK_BACKOFF_MS; rechecks.delete(cs); }
+          else entries.set(cs, { state: 'error', route: null, at: t, fails: ((entries.get(cs) || {}).fails || 0) + 1 });
+        });
         if (err && (err.status === 429 || err.status === 503)) blockedUntil = now() + Math.max(15000, (err.retryAfterS || 0) * 1000);
         else blockedUntil = now() + 5000;
       }).then(function () {
@@ -444,48 +832,67 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
       });
     }
 
+    function normalizeItems(items) {
+      var seen = new Set(), out = [];
+      (items || []).forEach(function (it) {
+        var raw = typeof it === 'string' ? it : it && (it.callsign || it.key);
+        var cs = upper(raw);
+        var cls = classifyCallsign(cs, it && typeof it === 'object' ? it.ac : null);
+        if (!lookupClass(cls) || seen.has(cs)) return;
+        seen.add(cs); out.push(cs);
+      });
+      return out;
+    }
+
+    function sameDecision(a, b) {
+      return a.state === b.state && a.route === b.route && a.confidence === b.confidence && a.kind === b.kind && a.message === b.message;
+    }
+
     return {
       /** Ask for these callsigns (priority order). Unknown ones are fetched, known ones are memoised. */
-      request: function (callsigns) {
-        var seen = new Set(), out = [];
-        callsigns.forEach(function (c) { var k = routable(c); if (k && !seen.has(k)) { seen.add(k); out.push(k); } });
-        wanted = out;
+      request: function (items) {
+        wanted = normalizeItems(items);
         prune();
         flush();
       },
       get: function (callsign) { return entries.get(routable(callsign)) || null; },
       routable: routable,
+
+      /** The decision for one aircraft right now. item = { hex, callsign|key, ac }; pos defaults to the aircraft's own position. */
+      resolve: function (item, pos) {
+        var ac = item.ac || {};
+        var cs = upper(item.callsign || item.key || ac.callsign);
+        var p = pos || ac;
+        var entry = routable(cs) ? entries.get(cs) || null : null;
+        var d = resolveRoute(entry, { lat: p.lat, lon: p.lon, trackDeg: ac.trackDeg, gsKt: ac.gsKt, vsFpm: ac.vsFpm, onGround: ac.onGround },
+          { callsign: cs, reg: ac.reg, type: ac.type, category: ac.category, military: ac.military });
+        // no schedule leg fits: ask the second source once (adsbdb) before saying "mismatch"
+        if (entry && entry.state === 'ok' && d.needsRecheck && !entry.recheck && now() >= (entry.recheckAfter || 0)) {
+          entry.recheck = 'wanted';
+          rechecks.add(cs);
+          setTimeout(flush, 0);
+        }
+        // hysteresis: a route that was fine is only withdrawn after it has failed to fit for HOLD_MS
+        var key = (item.hex || '') + '|' + cs;
+        var prev = verdicts.get(key);
+        if (prev && prev.decision.state === 'ok' && d.state === 'mismatch') {
+          if (!prev.badSince) prev.badSince = now();
+          if (now() - prev.badSince < HOLD_MS) return prev.decision;
+        }
+        if (entry && (entry.recheck === 'wanted' || entry.recheck === 'running') && d.state === 'mismatch') {
+          d = noneDecision('rechecking', { state: 'pending', message: COPY.rechecking });
+        }
+        if (d.state === 'ok') {
+          if (prev && sameDecision(prev.decision, d)) { prev.badSince = 0; return prev.decision; }
+          verdicts.delete(key); verdicts.set(key, { decision: d, badSince: 0 });
+          if (verdicts.size > MAX_VERDICTS) verdicts.delete(verdicts.keys().next().value);
+          return d;
+        }
+        if (prev) verdicts.delete(key);
+        return d;
+      },
       _entries: entries
     };
-  }
-
-  /**
-   * Plausibility of a route for an aircraft at `pos` ({lat, lon, trackDeg, gsKt, onGround}).
-   * A route is rejected (stale / mismatched callsign reuse) when the aircraft is
-   *   - more than 400 km off the origin→destination great circle, or
-   *   - more than 250 km beyond either end along that circle, or
-   *   - flying more than 100° away from the bearing to the destination while far (> 150 km) from both ends.
-   * Aircraft within 30 km of either airport are always accepted (taxi, take-off, approach and go-arounds).
-   * Returns { ok, reason }.
-   */
-  function routePlausibility(route, pos) {
-    var o = route && route.origin, d = route && route.destination;
-    if (!o || !d || !isNum(o.lat) || !isNum(o.lon) || !isNum(d.lat) || !isNum(d.lon)) return { ok: false, reason: 'incomplete route' };
-    var dO = Geo.haversineM(pos.lat, pos.lon, o.lat, o.lon);
-    var dD = Geo.haversineM(pos.lat, pos.lon, d.lat, d.lon);
-    if (dO < 30000 || dD < 30000) return { ok: true, reason: 'near an airport' };
-    var total = Geo.haversineM(o.lat, o.lon, d.lat, d.lon);
-    if (total < 20000) {                                   // round trip to the same field
-      return dO > 400000 ? { ok: false, reason: 'far from the airport' } : { ok: true, reason: '' };
-    }
-    var xt = Geo.crossTrackM({ lat: o.lat, lon: o.lon }, { lat: d.lat, lon: d.lon }, { lat: pos.lat, lon: pos.lon });
-    if (Math.abs(xt.crossM) > 400000) return { ok: false, reason: 'off the route by ' + Math.round(Math.abs(xt.crossM) / 1000) + ' km' };
-    if (xt.alongM < -250000 || xt.alongM > total + 250000) return { ok: false, reason: 'beyond the ends of the route' };
-    if (isNum(pos.trackDeg) && isNum(pos.gsKt) && pos.gsKt > 50 && !pos.onGround && dO > 150000 && dD > 150000) {
-      var brg = Geo.bearingDeg(pos.lat, pos.lon, d.lat, d.lon);
-      if (Math.abs(Geo.norm180(pos.trackDeg - brg)) > 100) return { ok: false, reason: 'heading away from the destination' };
-    }
-    return { ok: true, reason: '' };
   }
 
   // ----------------------------------------------------------------------------------- predictions
@@ -537,8 +944,11 @@ var CLOCK_WINDOW_MS = 10 * 60 * 1000;
 
   return {
     MAX_RADIUS_NM: MAX_RADIUS_NM, MIN_RADIUS_NM: MIN_RADIUS_NM, OBSERVER_RADIUS_NM: OBSERVER_RADIUS_NM, POLL_MS: POLL_MS,
-    viewQuery: viewQuery, planQueries: planQueries, queryUrl: queryUrl, circleCovers: circleCovers,
+    viewQuery: viewQuery, chooseView: chooseView, planQueries: planQueries, queryUrl: queryUrl, circleCovers: circleCovers,
+    RADIUS_LADDER: RADIUS_LADDER, OFFVIEW_GRACE_MS: OFFVIEW_GRACE_MS,
     fetchJson: fetchJson, withBase: withBase, createPoller: createPoller, createStore: createStore,
-    createRouteBook: createRouteBook, routable: routable, routePlausibility: routePlausibility, predict: predict
+    createRouteBook: createRouteBook, routable: routable, routePlausibility: routePlausibility, predict: predict,
+    classifyCallsign: classifyCallsign, resolveRoute: resolveRoute, chooseLeg: chooseLeg, entryFromWire: entryFromWire,
+    ROUTE_CLASS_TABLES: { bizjetPrefixes: BIZJET_PREFIXES, lightGaTypes: LIGHT_GA_TYPES }
   };
 });

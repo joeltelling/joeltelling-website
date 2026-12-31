@@ -57,6 +57,34 @@ function withDeadline(promise, ms, fallback) {
 }
 
 /**
+ * Wait for every promise, but for at most `ms` overall. Resolves (never rejects) to one outcome per promise, in order:
+ *   { status: 'ok', value } | { status: 'error', error } | { status: 'pending' }   (still running when the time was up)
+ * The promises keep running; their late results are ignored here (callers rely on the caches they fill).
+ */
+function settleWithin(promises, ms) {
+  return new Promise((resolve) => {
+    const out = promises.map(() => ({ status: 'pending' }));
+    let left = promises.length;
+    let timer = null;
+    const finish = () => {
+      clearTimeout(timer);
+      resolve(out.map((o) => ({ ...o })));
+    };
+    if (left === 0) return finish();
+    let done = false;
+    promises.forEach((p, i) => {
+      p.then(
+        (value) => { out[i] = { status: 'ok', value }; },
+        (error) => { out[i] = { status: 'error', error }; },
+      ).then(() => {
+        if (!done && --left === 0) { done = true; finish(); }
+      });
+    });
+    timer = setTimeout(() => { done = true; finish(); }, ms);
+  });
+}
+
+/**
  * Run `fn(item, index)` for every item with at most `limit` in flight.
  * Never rejects: resolves to `[{ok:true,value}|{ok:false,error}]` in input order.
  */
@@ -72,4 +100,4 @@ function mapLimit(items, limit, fn) {
   );
 }
 
-module.exports = { sleep, createLimiter, mapLimit, withDeadline };
+module.exports = { sleep, createLimiter, mapLimit, withDeadline, settleWithin };

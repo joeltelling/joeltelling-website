@@ -128,25 +128,49 @@
     return { obs: null, zoom: US_OVERVIEW.zoom, center: US_OVERVIEW };
   })();
 
+  // Zoom is continuous (see smooth-zoom.js): fractional levels (zoomSnap 0), no Leaflet CSS zoom animation (it would
+  // snap to a whole level and replay a 250 ms animation on every wheel/pinch tick), Leaflet's wheel handler off (ours
+  // accumulates deltas and eases them per frame). Buttons, keys and double click go through the same smooth path.
+  SmoothZoom.patchTouchEnd(L);
   var map = L.map('map', {
     zoomControl: false, attributionControl: true, worldCopyJump: true, minZoom: 3, maxZoom: 18,
-    zoomAnimation: !prefersReducedMotion(), fadeAnimation: !prefersReducedMotion(), markerZoomAnimation: !prefersReducedMotion(),
-    zoomSnap: 1, zoomDelta: 1, wheelPxPerZoomLevel: 90, keyboard: true, tap: true
+    zoomAnimation: false, markerZoomAnimation: false, fadeAnimation: !prefersReducedMotion(),
+    zoomSnap: 0, zoomDelta: 1, scrollWheelZoom: false, bounceAtZoomLimits: false, keyboard: true, tap: true
   });
   map.attributionControl.setPrefix(false);
+  var smoothZoom = SmoothZoom.create(map, { reducedMotion: prefersReducedMotion });
+  // The page itself never zooms (trackpad pinch = ctrl+wheel). Over the panel and the buttons a pinch zooms the map.
+  SmoothZoom.guardPageZoom(document, smoothZoom, function (e) {
+    return state.mode !== 'ceiling' && !(e.target.closest && e.target.closest('dialog, #ceiling'));
+  });
   var c0 = initial.center || initial.obs || US_OVERVIEW;
   map.setView([c0.lat, c0.lon], clamp(initial.zoom, 3, 18), { animate: false });
 
   var tileLayer = null;
+  var BACKDROP_Z = 6;
   function applyBasemap() {
     var id = basemapId(), b = BASEMAPS[id];
     if (tileLayer) map.removeLayer(tileLayer);
-    tileLayer = L.layerGroup(b.layers.map(function (l) {
+    var layers = b.layers.map(function (l) {
       return L.tileLayer(l.url, {
         subdomains: l.subdomains || 'abc', attribution: l.attribution || '', maxZoom: l.maxZoom, maxNativeZoom: l.maxNativeZoom || l.maxZoom,
-        detectRetina: false, crossOrigin: false, referrerPolicy: 'no-referrer'
+        detectRetina: false, crossOrigin: false, referrerPolicy: 'no-referrer',
+        // zooming: keep loading while the view changes (also on phones, where Leaflet defaults to "only when idle"),
+        // keep a wide ring of old tiles so the previous level keeps filling the screen (scaled) until the new one arrives
+        updateWhenIdle: false, updateWhenZooming: true, updateInterval: 60, keepBuffer: 4
       });
-    })).addTo(map);
+    });
+    // A coarse backdrop under the real tiles: a fast zoom OUT outruns the tile loading (every level it passes through
+    // was never fetched), so without it the map flashes empty for a few hundred ms. The backdrop is the same base map at
+    // low detail (levels <= BACKDROP_Z), always loaded for the current view, and scales under the real tiles; it is
+    // opaque and sits below them, so once the real tiles arrive it is not visible.
+    var first = b.layers[0];
+    var backdrop = L.tileLayer(first.url, {
+      subdomains: first.subdomains || 'abc', attribution: '', maxZoom: first.maxZoom, maxNativeZoom: BACKDROP_Z, minNativeZoom: Math.min(3, BACKDROP_Z),
+      detectRetina: false, crossOrigin: false, referrerPolicy: 'no-referrer', zIndex: 0, className: 'tile-backdrop',
+      updateWhenIdle: false, updateWhenZooming: true, updateInterval: 40, keepBuffer: 2
+    });
+    tileLayer = L.layerGroup([backdrop].concat(layers)).addTo(map);
     document.documentElement.dataset.basemap = id;
     $$('input[name=basemap], input[name=basemap2]').forEach(function (r) { r.checked = r.value === id; });
     // aircraft outlines / label chips that read on this basemap
@@ -180,8 +204,9 @@
   });
   layer.addTo(map);
 
-  // observer pin + overhead zone + coverage ring + airport markers
-  var obsMarker = null, zoneCircle = null, capRing = null, airportMarkers = [];
+  // observer pin + airport markers (DOM markers: Leaflet re-positions them on every zoom frame). The dashed overhead-zone
+  // ring and the coverage ring are drawn by the traffic layer, from the same projection as the aircraft.
+  var obsMarker = null, airportMarkers = [];
   var obsIcon = L.divIcon({
     className: 'obs-pin', iconSize: [48, 48], iconAnchor: [24, 24],      // 48 px: a finger-sized thing to grab and drag
     html: '<span class="obs-pulse"></span><span class="obs-core"></span>'
@@ -192,8 +217,8 @@
     if (!o) {
       state.observer = null; settings.observer = null; saveSettings();
       if (obsMarker) { map.removeLayer(obsMarker); obsMarker = null; }
-      if (zoneCircle) { map.removeLayer(zoneCircle); zoneCircle = null; }
       layer.setObserver(null);
+      layer.setZone(0);
       writeHash();
       refreshAll(true);
       return;
@@ -211,11 +236,7 @@
         setObserver({ lat: p.lat, lon: p.lng });
       });
     } else obsMarker.setLatLng(ll);
-    if (!zoneCircle) {
-      zoneCircle = L.circle(ll, { radius: settings.zoneKm * 1000, className: 'zone-ring', interactive: false,
-        color: '#ffb020', weight: 2, dashArray: '7 7', fillColor: '#ffb020', fillOpacity: 0.09 }).addTo(map);
-    } else zoneCircle.setLatLng(ll);
-    zoneCircle.setRadius(settings.zoneKm * 1000);
+    layer.setZone(settings.zoneKm * 1000);
     if (opts.fly) revealLatLng(ll, opts.zoom || Math.max(map.getZoom(), 11), true);
     writeHash();
     refreshAll(true);
@@ -223,12 +244,13 @@
   }
 
   // ---- URL hash: #lat,lon,zoom[&mode=ceiling|strip|map][&rot=90][&mirror=1][&flipv=1][&theme=night][&labels=full][&minel=5]
+  function roundZoom(z) { return Math.round(z * 100) / 100; }
   function parseHash(h) {
     var m = /^#?(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?))?/.exec(h || '');
     if (!m) return null;
     var lat = parseFloat(m[1]), lon = parseFloat(m[2]), z = m[3] ? parseFloat(m[3]) : null;
     if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return null;
-    return { lat: lat, lon: lon, zoom: z != null ? clamp(Math.round(z), 3, 18) : null };
+    return { lat: lat, lon: lon, zoom: z != null ? clamp(roundZoom(z), 3, 18) : null };
   }
   /** The `&key=value` part of the hash, validated: { mode, rot, mirror, flipv, theme, labels, minel } (absent keys are left out). */
   function parseParams(h) {
@@ -267,7 +289,7 @@
   var lastHash = '';
   function writeHash() {
     var parts = [];
-    if (state.observer) parts.push(state.observer.lat.toFixed(4) + ',' + state.observer.lon.toFixed(4) + ',' + map.getZoom());
+    if (state.observer) parts.push(state.observer.lat.toFixed(4) + ',' + state.observer.lon.toFixed(4) + ',' + roundZoom(map.getZoom()));
     parts = parts.concat(hashParams());
     var h = parts.length ? '#' + parts.join('&') : '';
     if (h === lastHash) return;
@@ -293,6 +315,7 @@
     var z = zoom == null ? map.getZoom() : zoom;
     var p = map.project(ll, z).subtract(vis.subtract(size.divideBy(2)));
     var c = map.unproject(p, z);
+    smoothZoom.cancel();
     if (animate && !prefersReducedMotion()) map.flyTo(c, z, { duration: 0.9 }); else map.setView(c, z, { animate: false });
   }
   function ensureVisible(ll) {
@@ -310,8 +333,13 @@
     var corners = [b.getNorthEast(), b.getNorthWest(), b.getSouthEast(), b.getSouthWest()].map(function (p) { return { lat: p.lat, lon: p.lng }; });
     return Fleet.viewQuery({ lat: c.lat, lon: wrapLon(c.lng) }, corners);
   }
+  /**
+   * What to ask the server for. The view circle is snapped (centre grid, radius ladder) and, when a circle we already
+   * fetched still covers the view, it IS that circle: zooming in, or a small pan / zoom-out inside covered ground, asks
+   * for exactly what we asked last time, so it changes nothing (no new request, no new cache key, no status change).
+   */
   function getPlan() {
-    var view = currentView();
+    var view = Fleet.chooseView(currentView(), state.lastPlan ? state.lastPlan.queries : null);
     var queries = Fleet.planQueries(view, state.observer);
     var key = queries.map(function (q) { return [Math.round(q.lat * 20), Math.round(q.lon * 20), Math.ceil(q.radiusNm / 10)].join(','); }).join('|');
     return { queries: queries, key: key, view: view };
@@ -322,33 +350,59 @@
     onResult: function (responses, meta) {
       var plan = meta.plan;
       state.lastPlan = plan;
-      store.ingest(responses, meta.receivedAt);
+      store.ingest(responses, meta.receivedAt, { circles: plan.queries });
       var first = responses[0];
       state.meta = {
         source: first.source || '', stale: responses.some(function (r) { return r.stale; }), clamped: responses.some(function (r) { return r.clamped; }),
-        capped: plan.view.capped, wantedNm: plan.view.wantedNm, radiusNm: plan.view.radiusNm,
+        capped: plan.view.capped, wantedNm: plan.view.wantedNm, radiusNm: Math.max.apply(null, plan.queries.map(function (q) { return q.radiusNm; })),
         partial: meta.partial || responses.some(function (r) { return r.partial; })
       };
       state.loaded = true;
       layer.setRecords(store.records());
       refreshAll(false);
     },
-    onStatus: function (s) { state.poll = s; renderStatus(); renderNotices(); }
+    onStatus: function (s) { state.poll = s; renderStatus(); renderNotices(); },
+    defer: function () {
+      var n = Date.now();
+      // a gesture defers polls while it is alive (events within the last 10 s), but never for more than 30 s in total, so a stuck state cannot starve the data
+      var busy = (viewMoving && n - movingSince < 30000) || (touching > 0 && n - touchSince < 30000);
+      return (busy && n - lastActive < 10000) || n < settleUntil;
+    }      // never poll for a view that is still changing under the user's fingers (or has only just stopped)
   });
 
-  // Re-poll after the view changes (debounced). Skip when the data we already have covers the new view.
-  var onViewChanged = debounce(function () {
+  // The view changed (a zoom or pan gesture ended). Wait for it to settle, then look at what we already have: when the
+  // circle we last fetched still covers the new view the plan is unchanged, nothing is requested and nothing on screen
+  // changes (the regular 5 s poll carries on); only a view that has left it triggers one request.
+  var viewMoving = false, movingSince = 0, settleUntil = 0;
+  // Fingers on the map count as "the view is about to change" from the very first touch: a poll must not slip in
+  // between touchstart and the first pinch movement (movestart only fires once the fingers have moved).
+  var touching = 0, touchSince = 0, lastActive = 0;
+  (function () {
+    var el = map.getContainer();
+    el.addEventListener('touchstart', function (e) { lastActive = Date.now(); if (!touching) touchSince = Date.now(); touching = e.touches ? e.touches.length : 1; }, { passive: true, capture: true });
+    function up(e) {
+      touching = e.touches ? e.touches.length : 0;
+      if (!touching) settleUntil = Math.max(settleUntil, Date.now() + SETTLE_MS - 30);
+    }
+    el.addEventListener('touchend', up, { passive: true, capture: true });
+    el.addEventListener('touchcancel', up, { passive: true, capture: true });
+  })();
+  var SETTLE_MS = 350;
+  var onViewSettled = debounce(function () {
+    if (viewMoving) return;
     var plan = getPlan();
     var last = state.lastPlan;
-    var covered = last && Date.now() - state.poll.lastOkAt < 8000 && plan.queries.every(function (q) {
-      return last.queries.some(function (f) { return Fleet.circleCovers(f, q); });
-    });
-    if (!covered) poller.refresh();
+    if (!last || plan.key !== last.key) poller.refresh();
     renderMapNote();
-    try { settings.view = { lat: +map.getCenter().lat.toFixed(4), lon: +wrapLon(map.getCenter().lng).toFixed(4), zoom: map.getZoom() }; saveSettings(); } catch (e) { /* noop */ }
+    try { settings.view = { lat: +map.getCenter().lat.toFixed(4), lon: +wrapLon(map.getCenter().lng).toFixed(4), zoom: roundZoom(map.getZoom()) }; saveSettings(); } catch (e) { /* noop */ }
     writeHash();
-  }, 350);
-  map.on('moveend', onViewChanged);
+  }, SETTLE_MS);
+  map.on('movestart', function () { viewMoving = true; movingSince = lastActive = Date.now(); });
+  map.on('move', function () { lastActive = Date.now(); });
+  map.on('moveend', function () { viewMoving = false; settleUntil = Date.now() + SETTLE_MS - 30; onViewSettled(); });
+  // the coverage ring + "nearest 500 nm" note follow the zoom while it moves (a few times a second, only touching the DOM when they change)
+  var noteDuringZoom = (function () { var t = 0; return function () { var n = Date.now(); if (n - t > 160) { t = n; renderMapNote(); } }; })();
+  map.on('zoom', noteDuringZoom);
 
   document.addEventListener('visibilitychange', function () {
     poller.setHidden(document.hidden);
@@ -386,30 +440,60 @@
     return (BASEMAPS[basemapId()].dark ? DARK_HUES : HUES)[h % HUES.length];
   }
 
-  var routeStates = new Map();      // hex -> {state, route, reason}
+  var routeStates = new Map();      // hex -> the route decision (see Fleet.resolveRoute)
+  /**
+   * The route decision for one aircraft right now: { state: 'ok' | 'mismatch' | 'pending' | 'none', route, kind,
+   * confidence, approximate, short, message, note, label, leg, legs, source, ... }. Fleet.routeBook.resolve picks the
+   * leg of the flight number that fits where the plane is, holds a good route for 15 s of bad fits, and asks the
+   * second source (adsbdb) once when no schedule leg fits. `route` is a stable object per leg (the layer caches on it).
+   */
   function routeStateFor(rec) {
-    var cs = rec.key || '';
-    var entry = routeBook.get(cs);
-    if (!entry) return { state: Fleet.routable(cs) ? 'pending' : 'none', route: null };
-    if (entry.state === 'ok') {
-      var p = store.truePosition(rec, Date.now());
-      var ok = Fleet.routePlausibility(entry.route, { lat: p.lat, lon: p.lon, trackDeg: rec.ac.trackDeg, gsKt: rec.ac.gsKt, onGround: rec.ac.onGround });
-      return ok.ok ? { state: 'ok', route: entry.route } : { state: 'unverified', route: entry.route, reason: ok.reason };
-    }
-    return { state: entry.state === 'pending' ? 'pending' : entry.state === 'error' ? 'pending' : 'none', route: null };
+    var p = store.truePosition(rec, Date.now());
+    return routeBook.resolve({ hex: rec.hex, callsign: rec.key, ac: rec.ac }, { lat: p.lat, lon: p.lon });
   }
-  function routeLabel(rs) {
-    if (!rs.route) return '';
-    var o = rs.route.origin, d = rs.route.destination;
-    return (o.iata || o.icao || '?') + ' → ' + (d.iata || d.icao || '?');
+  // One short line for the overhead cards ('' = show nothing). Verified and approximate labels come from the decision itself.
+  var KIND_SHORT = {
+    'general-aviation': 'No route filed (private / general aviation)',
+    charter: 'Charter flight: no regular route',
+    military: 'Military: no route published',
+    'not-on-file': 'No route on file'
+  };
+  function routeShort(rs) {
+    if (rs.state === 'ok' || rs.state === 'mismatch') return rs.short || '';
+    if (rs.state === 'none') return KIND_SHORT[rs.kind] || '';
+    return '';
   }
+  var KIND_TITLE = {
+    'general-aviation': 'No route filed', charter: 'Charter flight: no schedule', military: 'Military aircraft',
+    'no-callsign': 'No callsign', 'not-on-file': 'No route on file'
+  };
+  // VRS schedule data has no airline name, and the feed's "owner" is often a lessor or trustee, so name the carrier from
+  // the callsign prefix (an airline callsign IS the operator) before falling back to the feed's operator.
+  var AIRLINE_NAMES = {
+    UAL: 'United Airlines', AAL: 'American Airlines', DAL: 'Delta Air Lines', SWA: 'Southwest Airlines', ASA: 'Alaska Airlines', JBU: 'JetBlue',
+    NKS: 'Spirit Airlines', FFT: 'Frontier Airlines', HAL: 'Hawaiian Airlines', AAY: 'Allegiant Air', SKW: 'SkyWest Airlines', RPA: 'Republic Airways',
+    EDV: 'Endeavor Air', ENY: 'Envoy Air', ASH: 'Mesa Airlines', QXE: 'Horizon Air', GJS: 'GoJet Airlines', ACA: 'Air Canada', WJA: 'WestJet',
+    AMX: 'Aeromexico', FDX: 'FedEx Express', UPS: 'UPS Airlines', BAW: 'British Airways', VIR: 'Virgin Atlantic', EZY: 'easyJet', RYR: 'Ryanair',
+    EIN: 'Aer Lingus', AFR: 'Air France', DLH: 'Lufthansa', KLM: 'KLM', IBE: 'Iberia', VLG: 'Vueling', TAP: 'TAP Air Portugal', SWR: 'Swiss',
+    AUA: 'Austrian Airlines', BEL: 'Brussels Airlines', SAS: 'Scandinavian Airlines', NOZ: 'Norwegian', FIN: 'Finnair', ICE: 'Icelandair',
+    LOT: 'LOT Polish Airlines', AZA: 'ITA Airways', ITY: 'ITA Airways', WZZ: 'Wizz Air', THY: 'Turkish Airlines', UAE: 'Emirates', QTR: 'Qatar Airways',
+    ETD: 'Etihad Airways', SVA: 'Saudia', ELY: 'El Al', SIA: 'Singapore Airlines', CPA: 'Cathay Pacific', JAL: 'Japan Airlines', ANA: 'All Nippon Airways',
+    AAR: 'Asiana Airlines', KAL: 'Korean Air', CCA: 'Air China', CES: 'China Eastern', CSN: 'China Southern', EVA: 'EVA Air', CAL: 'China Airlines',
+    MAS: 'Malaysia Airlines', THA: 'Thai Airways', GIA: 'Garuda Indonesia', PAL: 'Philippine Airlines', AIC: 'Air India', QFA: 'Qantas', ANZ: 'Air New Zealand',
+    LAN: 'LATAM', TAM: 'LATAM Brasil', AVA: 'Avianca', ARG: 'Aerolineas Argentinas', ETH: 'Ethiopian Airlines', SAA: 'South African Airways', MSR: 'EgyptAir'
+  };
+  function operatorName(rs, ac) {
+    var cs = String(ac.callsign || '').toUpperCase(), m = /^([A-Z]{3})\d/.exec(cs);
+    return (rs.route && rs.route.airline) || (m && AIRLINE_NAMES[m[1]]) || ac.operator || '';
+  }
+  var SOURCE_WORDS = { vrs: 'airline schedule data', adsbdb: 'route database', 'vrs+adsbdb': 'two sources agree' };
 
   /**
    * Choose which aircraft get route lines, ask for the missing routes, hand the set to the layer.
    *
    * Lines are the loudest thing on the map, so by default only the planes that matter are drawn: the selected one,
    * the "Look up!" planes and the first few "passing nearby" ones (<= ~9). Routes are still looked up for the 60
-   * nearest planes (cards, hover, the unverified check); "all 60 nearest" is an opt-in setting.
+   * nearest planes (cards, hover, the does-it-fit check); "all 60 nearest" is an opt-in setting.
    */
   var FOCUS_OVERHEAD = 6, FOCUS_NEARBY = 3;
   function refreshRouteSet() {
@@ -428,7 +512,7 @@
     // no pin yet = a continental overview: do not paint (or request) a tangle of routes nobody asked about
     var near = (hasPin && settings.showRoutes) || selRec ? nearestRecords(NEAREST_ROUTES) : [];
     near.forEach(add);
-    routeBook.request(want.map(function (r) { return r.key; }));
+    routeBook.request(want);                // records: the route book skips flights that cannot have a route (light GA, military)
 
     var items = [];
     var drawSet = [];
@@ -448,10 +532,10 @@
       var sel = rec.hex === state.selected;
       var mode = 'none';
       if (rs.state === 'ok') mode = 'route';
-      else if (rs.state === 'none' || (sel && (rs.state === 'pending' || rs.state === 'unverified'))) mode = 'trail';
+      else if (rs.state === 'none' || (sel && (rs.state === 'pending' || rs.state === 'mismatch'))) mode = 'trail';
       if (mode === 'trail' && !sel && rec.trail.length < 3) mode = 'none';
       if (mode === 'none') return;
-      items.push({ hex: rec.hex, color: lineColor(rec.hex), selected: sel, mode: mode, route: rs.route, quiet: !sel && focus.indexOf(rec) < 0 });
+      items.push({ hex: rec.hex, color: lineColor(rec.hex), selected: sel, mode: mode, route: rs.route, approx: mode === 'route' && !!rs.approximate, quiet: !sel && focus.indexOf(rec) < 0 });
     });
     // forget planes that left (long TV / strip sessions would otherwise grow this map for ever)
     routeStates.forEach(function (v, hex) { if (!live.has(hex) && !store.get(hex)) routeStates.delete(hex); });
@@ -464,7 +548,7 @@
     var want = null;
     var rec = state.selected ? store.get(state.selected) : null;
     if (rec) { var rs = routeStates.get(rec.hex); if (rs && rs.state === 'ok') want = rs; }
-    var key = want ? rec.hex + '|' + want.route.origin.icao + '|' + want.route.destination.icao : '';
+    var key = want ? rec.hex + '|' + want.route.origin.icao + '|' + want.route.destination.icao + (want.approximate ? '|~' : '') : '';
     if (updateAirportMarkers._key === key) return;
     updateAirportMarkers._key = key;
     airportMarkers.forEach(function (m) { map.removeLayer(m); });
@@ -475,7 +559,7 @@
       if (!isNum(a.lat) || !isNum(a.lon)) return;
       var code = a.iata || a.icao || '';
       var icon = L.divIcon({
-        className: 'ap-marker ap-' + pair[0], iconSize: null,
+        className: 'ap-marker ap-' + pair[0] + (want.approximate ? ' ap-guess' : ''), iconSize: null,
         html: '<span class="ap-dot"></span><span class="ap-code">' + esc(code) + '</span>'
       });
       var m = L.marker([a.lat, a.lon], { icon: icon, keyboard: false, riseOnHover: true, zIndexOffset: 500 }).addTo(map);
@@ -566,15 +650,16 @@
     var q = li._q, rec = item.rec, ac = rec.ac, p = item.pred;
     var name = ac.callsign || ac.reg || rec.hex.toUpperCase();
     var rs = routeStates.get(rec.hex) || routeStateFor(rec);
-    var airline = rs.route && rs.route.airline ? rs.route.airline : '';
+    var airline = operatorName(rs, ac);
     var parts = passParts(item);
     setText(q.cs, name);
     setText(q.op, airline || ac.operator || '');
     // each fact is one unbreakable unit ("820 ft", "▼ descending 800 ft/min"): lines only wrap between facts
     setText(q.sub, [ac.type || PlaneArt.label(rec.kind), ac.reg, altPhrase(ac, item.pos.altFt), vsPhrase(ac)].filter(Boolean).map(function (t) { return t.replace(/ /g, '\u00a0'); }).join(' · '));
-    var rl = routeLabel(rs);
-    setText(q.route, rs.state === 'ok' ? rl : rs.state === 'unverified' ? 'Route unverified' : '');
-    toggleHidden(q.route, !(rs.state === 'ok' || rs.state === 'unverified'));
+    var rshort = routeShort(rs);
+    setText(q.route, rshort);
+    toggleHidden(q.route, !rshort);
+    setAttr(q.route, 'data-route', rs.state === 'ok' ? (rs.approximate ? 'guess' : 'ok') : rs.state);
     q.swatch.style.background = lineColor(rec.hex);
     setText(q.eta, p.tcaS < 3 ? 'now' : fmtClock(p.tcaS));
     setText(q.etaLabel, p.tcaS < 3 ? '' : item.tier === 'overhead' ? 'until closest' : 'until closest');
@@ -831,6 +916,7 @@
       '<div class="d-route" id="d-route"></div>' +
       '<button type="button" class="btn ghost small-btn" id="d-fit" hidden>Show the whole route on the map</button>' +
       '<div class="lookbox" id="d-look"><div class="look-now" id="d-look-now"></div><div class="look-pass" id="d-look-pass"></div><div class="look-vis" id="d-look-vis"></div></div>' +
+      lookupSkeleton() +
       '<div id="d-sky-slot"></div>' +
       '<dl class="stats" id="d-stats"></dl>' +
       '<p class="d-owner" id="d-owner"></p>';
@@ -840,6 +926,7 @@
     };
     // the sky chart (with this aircraft's predicted path) lives right under the "where to look" box while a plane is open
     $('#d-sky-slot').appendChild($skySection);
+    wireLookup();
     $('#d-fit').addEventListener('click', fitRoute);
     $('#detail-back').addEventListener('click', function () { select(null); });
     $('#detail-close').addEventListener('click', function () { select(null); });
@@ -851,7 +938,7 @@
     // opened another aircraft) must not rewrite the caption of the card that is on screen now.
     var credit = detailEls.credit;
     var noPhoto = 'No photo of this airframe yet — showing a ' + PlaneArt.label(rec.kind).toLowerCase() + ' silhouette.';
-    credit.textContent = photoFail.has(rec.hex) ? noPhoto : 'Photo: community-contributed (via adsbdb / hexdb)';
+    credit.textContent = photoFail.has(rec.hex) ? noPhoto : 'Photo: community-contributed (via adsbdb)';
     img.addEventListener('error', function () { if (credit.isConnected) credit.textContent = noPhoto; });
     // airframe details (owner, manufacturer)
     if (!infoCache.has(rec.hex) && ac.reg) {      // adsbdb 404s for airframes it does not know; those practically always lack a registration too
@@ -861,6 +948,143 @@
         if (state.selected === rec.hex) updateDetail(true);
       }, function () { infoCache.set(rec.hex, false); });
     }
+  }
+
+  // ------------------------------------------------------------------------------ "Look it up" (link-outs only)
+  // Nothing is fetched or sent anywhere: public/lookup.js builds https URLs from identifiers we already show, and the
+  // links open the other site in a new tab when the user presses one. All dynamic text goes in via textContent / value.
+  var lookupUi = { open: false, site: 'x' };       // remembered across planes for this page view
+  var LK_EXT = '<svg class="lk-ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
+  function lookupSkeleton() {
+    return '<details class="lookup" id="d-lookup" hidden><summary><svg class="lk-lead" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg>' +
+      '<span class="lk-title">Look it up<small>Social posts and flight trackers</small></span>' +
+      '<svg class="lk-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></summary>' +
+      '<div class="lk-body">' +
+        '<section id="lk-social" aria-labelledby="lk-h-social"><h3 class="lk-h" id="lk-h-social">Search social media</h3>' +
+          '<div class="lk-chips" id="lk-chips" role="radiogroup" aria-label="What to search for"></div>' +
+          '<form class="lk-form" id="lk-form" autocomplete="off"><label class="sr-only" for="lk-q">Search text</label>' +
+            '<input id="lk-q" type="text" maxlength="120" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="lk-hint"></form>' +
+          '<p class="lk-hint" id="lk-hint"></p>' +
+          '<ul class="lk-links" id="lk-sites"></ul><p class="lk-new">Each link opens in a new tab.</p></section>' +
+        '<section id="lk-track" aria-labelledby="lk-h-track"><h3 class="lk-h" id="lk-h-track">Flight trackers &amp; records</h3>' +
+          '<ul class="lk-links" id="lk-trackers"></ul><p class="lk-new">Each link opens in a new tab.</p></section>' +
+      '</div></details>';
+  }
+
+  /** <li><a target=_blank rel="noopener noreferrer">label</a></li>; href is filled in later. */
+  function lookupLink(id, label) {
+    var li = document.createElement('li'), a = document.createElement('a');
+    a.className = 'lk-link'; a.dataset.site = id; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    var t = document.createElement('span'); t.textContent = label;
+    var sr = document.createElement('span'); sr.className = 'sr-only'; sr.textContent = ' (opens in a new tab)';
+    a.appendChild(t); a.appendChild(sr);
+    a.insertAdjacentHTML('beforeend', LK_EXT);
+    li.appendChild(a);
+    return li;
+  }
+
+  function wireLookup() {
+    var $l = $('#d-lookup', $detail);
+    var L = { el: $l, sig: null, dirty: false, pick: '', presets: [], chips: $('#lk-chips', $l), input: $('#lk-q', $l), hint: $('#lk-hint', $l),
+      sites: $('#lk-sites', $l), trackers: $('#lk-trackers', $l), social: $('#lk-social', $l), track: $('#lk-track', $l) };
+    detailEls.lookup = L;
+    $l.open = lookupUi.open;
+    $l.addEventListener('toggle', function () {
+      lookupUi.open = $l.open;
+      if ($l.open) {                       // bring the opened section into view inside the panel (scrollIntoView would also nudge the clipped bottom sheet)
+        var pr = $panelScroll.getBoundingClientRect(), r = $l.getBoundingClientRect(), over = r.bottom - pr.bottom;
+        if (over > 0) $panelScroll.scrollTo({ top: $panelScroll.scrollTop + Math.min(over + 8, Math.max(0, r.top - pr.top - 8)), behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+      }
+      sheetContentChanged();
+    });
+    L.chips.addEventListener('change', function (e) {
+      var r = e.target, p = r && L.presets.filter(function (x) { return x.id === r.value; })[0];
+      if (!p) return;
+      L.input.value = p.query; L.dirty = false; L.pick = p.id;
+      refreshLookupLinks(L);
+    });
+    L.input.addEventListener('input', function () {
+      L.dirty = true;
+      var cur = Lookup.sanitizeQuery(L.input.value).toUpperCase(), hit = null;
+      L.presets.forEach(function (p) { if (p.query.toUpperCase() === cur) hit = p; });
+      L.pick = hit ? hit.id : '';
+      $$('input', L.chips).forEach(function (r) { r.checked = !!hit && r.value === hit.id; });
+      refreshLookupLinks(L);
+    });
+    L.input.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.stopPropagation(); L.input.blur(); }       // Esc leaves the box; it must not also close the plane
+    });
+    L.sites.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a.lk-link');
+      if (!a) return;
+      if (!a.getAttribute('href')) { e.preventDefault(); return; }
+      lookupUi.site = a.dataset.site; setLookupHint(L);
+    });
+    $('#lk-form', $l).addEventListener('submit', function (e) {
+      e.preventDefault();                                                       // Enter = search on the site used last (X to begin with)
+      var u = Lookup.socialUrl(lookupUi.site, L.input.value);
+      if (u) window.open(u, '_blank', 'noopener,noreferrer');
+    });
+  }
+  function lookupSiteLabel() {
+    var s = Lookup.SOCIAL.filter(function (x) { return x.id === lookupUi.site; })[0];
+    return s ? s.label : 'X';
+  }
+  function setLookupHint(L) { setText(L.hint, 'Edit the text if you like. Press Enter to search ' + lookupSiteLabel() + '.'); }
+  function refreshLookupLinks(L) {
+    $$('a.lk-link', L.sites).forEach(function (a) {
+      var u = Lookup.socialUrl(a.dataset.site, L.input.value);
+      if (u) { if (a.getAttribute('href') !== u) a.setAttribute('href', u); a.removeAttribute('aria-disabled'); }
+      else { a.removeAttribute('href'); a.setAttribute('aria-disabled', 'true'); }
+    });
+    setLookupHint(L);
+  }
+
+  /** Re-derive presets and link-outs when what we know about the plane changed (route arrived, callsign changed). */
+  function updateLookup(rec, rs) {
+    var L = detailEls && detailEls.lookup;
+    if (!L) return;
+    var ac = rec.ac;
+    // link-outs only use a route that fits this flight; a labelled best guess would send people searching for the wrong trip
+    var fit = rs && rs.state === 'ok' && !rs.approximate ? rs.route : null;
+    var info = { callsign: ac.callsign, reg: ac.reg, hex: rec.hex,
+      route: fit ? { origin: fit.origin, destination: fit.destination, airline: operatorName(rs, ac) } : null };
+    var sig = JSON.stringify(info);
+    if (L.sig === sig) return;
+    L.sig = sig;
+    var b = Lookup.build(info);
+    toggleHidden(L.social, !b.presets.length);
+    toggleHidden(L.track, !b.tracking.length);
+    toggleHidden(L.el, !b.presets.length && !b.tracking.length);
+    // presets -> chips (radio inputs styled as chips: arrow keys and screen readers work natively)
+    var keep = b.presets.some(function (p) { return p.id === L.pick; }) ? L.pick : (b.presets[0] ? b.presets[0].id : '');
+    L.presets = b.presets;
+    L.chips.textContent = '';
+    b.presets.forEach(function (p) {
+      var lab = document.createElement('label'), r = document.createElement('input'), box = document.createElement('span'), k = document.createElement('small'), v = document.createElement('b');
+      lab.className = 'lk-chip'; r.type = 'radio'; r.name = 'lk-preset'; r.value = p.id;
+      k.textContent = p.label; v.textContent = p.query;
+      box.appendChild(k); box.appendChild(v); lab.appendChild(r); lab.appendChild(box);
+      L.chips.appendChild(lab);
+    });
+    if (!L.dirty) {
+      L.pick = keep;
+      var sel = b.presets.filter(function (p) { return p.id === keep; })[0];
+      L.input.value = sel ? sel.query : '';
+      $$('input', L.chips).forEach(function (r) { r.checked = r.value === keep; });
+    } else {
+      var cur = Lookup.sanitizeQuery(L.input.value).toUpperCase();
+      $$('input', L.chips).forEach(function (r, i) { r.checked = b.presets[i].query.toUpperCase() === cur; });
+    }
+    if (!L.sites.children.length) b.social.forEach(function (s) { L.sites.appendChild(lookupLink(s.id, s.label)); });
+    L.trackers.textContent = '';
+    b.tracking.forEach(function (t) {
+      var li = lookupLink(t.id, t.label);
+      li.firstChild.setAttribute('href', t.url);
+      L.trackers.appendChild(li);
+    });
+    refreshLookupLinks(L);
+    if (!L.el.hidden) sheetContentChanged();
   }
 
   function statHtml(label, value, extra) {
@@ -885,7 +1109,7 @@
     var name = ac.callsign || ac.reg || rec.hex.toUpperCase();
     var info = infoCache.get(rec.hex) || null;
     var rs = routeStates.get(rec.hex) || routeStateFor(rec);
-    var airline = rs.route && rs.route.airline ? rs.route.airline : '';
+    var airline = operatorName(rs, ac);
     var E = detailEls;
 
     setText(E.title, name);
@@ -900,21 +1124,33 @@
     var manufacturer = info && info.manufacturer ? info.manufacturer : '';
     setText(E.sub, [airline || ac.operator || (info && info.owner) || '', ac.desc || (manufacturer && ac.type ? manufacturer + ' ' + ac.type : ac.type), ac.reg].filter(Boolean).join(' · '));
 
-    // route
-    var rh = '';
+    // route: a verified leg, a labelled best guess, or an honest sentence about why there is nothing to draw
+    var rh = '', rtitle = '', rcls = rs.state;
     if (rs.state === 'ok') {
-      var o = rs.route.origin, d = rs.route.destination;
-      rh = '<div class="rt-end"><b>' + esc(o.iata || o.icao) + '</b><span>' + esc(o.city || o.name || '') + '</span></div>' +
+      var o = rs.route.origin, d = rs.route.destination, guess = !!rs.approximate;
+      var src = SOURCE_WORDS[rs.source] || '';
+      var legTxt = rs.legs > 1 ? 'leg ' + rs.leg + ' of ' + rs.legs : '';
+      var cap = guess
+        ? '<b class="rt-guess">Best guess</b> The aircraft is not exactly on this route, so treat it as approximate.'
+        : '<svg class="rt-tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' +
+          esc(rs.confidence === 'high' ? 'Verified: two sources agree and it fits this flight' : 'Fits this flight' + (src ? ' · ' + src : '')) + (legTxt ? ' · ' + esc(legTxt) : '');
+      if (guess && legTxt) cap += ' <span class="rt-leg">(' + esc(legTxt) + ')</span>';
+      rh = '<div class="rt-row">' +
+           '<div class="rt-end"><b>' + esc(o.iata || o.icao) + '</b><span>' + esc(o.city || o.name || '') + '</span></div>' +
            '<div class="rt-line" aria-hidden="true"><i></i><svg viewBox="0 0 24 24"><path d="M12 3c.6 0 1 .9 1 2v4.2l6 3.8v1.7l-6-1.8-.2 3.8 1.9 1.4v1.2L12 21l-2.7.9v-1.2l1.9-1.4-.2-3.8-6 1.8V13l6-3.8V5c0-1.1.4-2 1-2z" transform="rotate(90 12 12)"/></svg><i></i></div>' +
-           '<div class="rt-end"><b>' + esc(d.iata || d.icao) + '</b><span>' + esc(d.city || d.name || '') + '</span></div>';
-    } else if (rs.state === 'unverified') {
-      rh = '<div class="rt-note"><b>Route unverified</b><span>The listed flight plan (' + esc(routeLabel(rs)) + ') does not match where this aircraft is flying, so it is not drawn.</span></div>';
-    } else if (rs.state === 'pending') {
-      rh = '<div class="rt-note"><span>Looking up the route…</span></div>';
+           '<div class="rt-end"><b>' + esc(d.iata || d.icao) + '</b><span>' + esc(d.city || d.name || '') + '</span></div></div>' +
+           '<p class="rt-src" data-conf="' + esc(guess ? 'low' : rs.confidence) + '">' + cap + '</p>';
+      rcls = guess ? 'guess' : 'ok';
+      rtitle = rs.note || '';
     } else {
-      rh = '<div class="rt-note"><span>No route on file — showing where it has been and its heading.</span></div>';
+      var head = rs.state === 'mismatch' ? rs.short : rs.state === 'none' ? KIND_TITLE[rs.kind] || '' : '';
+      var tail = rs.state === 'none' ? ' Showing where it has been and its heading.' : '';
+      rh = '<div class="rt-note">' + (head ? '<b>' + esc(head) + '</b>' : '') + '<span>' + esc((rs.message || '') + tail) + '</span></div>';
+      rtitle = rs.state === 'mismatch' ? rs.reason || '' : '';
     }
     if (E.route._h !== rh) { E.route._h = rh; E.route.innerHTML = rh; }
+    setAttr(E.route, 'data-state', rcls);
+    setAttr(E.route, 'title', rtitle);
     toggleHidden(E.fit, rs.state !== 'ok');
 
     // where to look
@@ -959,6 +1195,7 @@
       statHtml('Squawk', ac.squawk || '—', ac.emergency ? 'emergency code' : '') +
       statHtml('ICAO hex', rec.hex.toUpperCase(), ac.category ? 'category ' + ac.category : '');
     if (E.stats._h !== html) { E.stats._h = html; E.stats.innerHTML = html; }
+    updateLookup(rec, rs);
     var owner = info && (info.owner || info.manufacturer) ? [info.owner ? 'Owner: ' + info.owner : '', info.ownerCountry ? '(' + info.ownerCountry + ')' : '', info.type ? 'Model: ' + info.type : ''].filter(Boolean).join(' ') : '';
     setText(E.owner, owner);
     toggleHidden(E.owner, !owner);
@@ -972,7 +1209,11 @@
     var o = rs.route.origin, d = rs.route.destination, tp = store.truePosition(rec, Date.now());
     var pts = [[o.lat, o.lon], [d.lat, d.lon], [tp.lat, tp.lon]];
     var ins = mapInsets();
-    map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [ins.left + 32, ins.top + 32], paddingBottomRight: [ins.right + 32, ins.bottom + 32], maxZoom: 10, animate: !prefersReducedMotion() });
+    var fit = { paddingTopLeft: [ins.left + 32, ins.top + 32], paddingBottomRight: [ins.right + 32, ins.bottom + 32], maxZoom: 10 };
+    smoothZoom.cancel();
+    // fly there: a per-frame glide (every layer follows it) instead of a Leaflet CSS zoom animation
+    if (prefersReducedMotion()) map.fitBounds(L.latLngBounds(pts), Object.assign({ animate: false }, fit));
+    else map.flyToBounds(L.latLngBounds(pts), Object.assign({ duration: 0.8 }, fit));
   }
 
   // ======================================================================================= sky
@@ -1034,7 +1275,7 @@
   // ===================================================================== status + notices + notes
   function renderStatus() {
     var st = $('#status'), txt = $('#status-text');
-    var p = state.poll, n = store.size();
+    var p = state.poll, n = store.lastResponse ? store.lastResponse.count : store.size();     // what the last answer held, not what the store still remembers off-screen
     var age = state.poll.lastOkAt ? Math.max(0, Math.round((Date.now() - state.poll.lastOkAt) / 1000)) : null;
     var cls, text;
     if (state.offline) { cls = 'bad'; text = 'Offline — showing the last known positions'; }
@@ -1051,13 +1292,13 @@
       text = n + (n === 1 ? ' aircraft' : ' aircraft') + ' · ' + Geo.fmtDistance(state.meta.radiusNm * NM, settings.units).replace(/\.0$/, '') + ' radius' +
              ' · updated ' + (age == null ? '…' : age < 2 ? 'just now' : age + ' s ago') + (stale ? ' (delayed)' : '') + (state.meta.partial ? ' · partial coverage' : '');
     }
-    st.className = 'status is-' + cls;
+    setAttr(st, 'class', 'status is-' + cls);
     setText(txt, text);
     var frozen = state.loaded && (state.offline || p.phase === 'retry');
     setText($('#status-src'), !(state.meta.source && state.loaded) ? '' :
       frozen ? 'Showing last data' + (age != null ? ' (' + age + ' s old)' : '') + ' from ' + state.meta.source :
       'Live data from ' + state.meta.source + (state.meta.stale ? ' (cached)' : ''));
-    st.title = state.meta.source ? 'Data source: ' + state.meta.source : '';
+    setAttr(st, 'title', state.meta.source ? 'Data source: ' + state.meta.source : '');
     var dim = cls === 'bad' || cls === 'warn' || (age != null && age > 20);
     layer.setDim(dim && state.loaded);
     document.documentElement.classList.toggle('is-stale', dim && state.loaded);
@@ -1087,23 +1328,17 @@
 
   function renderMapNote() {
     var note = $('#map-note');
-    var plan = state.lastPlan || getPlan();
     var view = currentView();
     if (view.capped && state.observer) {
-      note.textContent = 'Showing the nearest ' + Math.round(Fleet.MAX_RADIUS_NM * NM / (settings.units === 'nm' ? NM : settings.units === 'mi' ? 1609.344 : 1000)).toLocaleString() + ' ' + (settings.units === 'nm' ? 'nm' : settings.units === 'mi' ? 'mi' : 'km') +
-        ' of the view centre — zoom in for the rest.';
-      note.hidden = false;
-      if (!capRing) capRing = L.circle([0, 0], { radius: Fleet.MAX_RADIUS_NM * NM, className: 'cap-ring', interactive: false, fill: false, color: '#ffb020', weight: 1.5, dashArray: '2 8', opacity: 0.7 });
-      var c = map.getCenter();
-      capRing.setLatLng(c);
-      if (!map.hasLayer(capRing)) capRing.addTo(map);
+      setText(note, 'Showing the nearest ' + Math.round(Fleet.MAX_RADIUS_NM * NM / (settings.units === 'nm' ? NM : settings.units === 'mi' ? 1609.344 : 1000)).toLocaleString() + ' ' + (settings.units === 'nm' ? 'nm' : settings.units === 'mi' ? 'mi' : 'km') +
+        ' of the view centre — zoom in for the rest.');
+      toggleHidden(note, false);
+      layer.setCapRing(true);
     } else {
-      note.hidden = true;
-      if (capRing && map.hasLayer(capRing)) map.removeLayer(capRing);
+      toggleHidden(note, true);
+      layer.setCapRing(false);
     }
-    void plan;
   }
-  map.on('move', function () { if (capRing && map.hasLayer(capRing)) capRing.setLatLng(map.getCenter()); });
 
   function toast(msg) {
     var t = $('#toast');
@@ -1160,7 +1395,28 @@
 
   // ============================================================================ search + locate
   var $q = $('#q'), $results = $('#search-results');
-  var searchSeq = 0, searchAbort = null, results = [], activeIdx = -1, resultsFor = '', pickFirstWhenDone = false;
+  var searchSeq = 0, searchAbort = null, searchingKey = '', results = [], activeIdx = -1, resultsFor = '', pickFirstWhenDone = false;
+
+  // Place search follows Nominatim's usage policy: NO search-as-you-type. A request is made only when the person presses
+  // Enter / the phone's "Go" key or taps the Search button. Typing alone only resolves what needs no network (pasted
+  // coordinates, or an answer already in the small in-memory cache below) and otherwise shows "Press Enter to search".
+  var SEARCH_TTL_MS = 60 * 60 * 1000, SEARCH_EMPTY_TTL_MS = 60 * 1000, SEARCH_CACHE_MAX = 60;
+  var searchCache = new Map();    // normalised query -> { list, until }
+
+  /** The text that is sent (and cached): control characters out, whitespace collapsed, trimmed, lower-case, so equal
+   *  searches ("Paris", " paris  ") produce the very same URL and share one CDN cache entry. */
+  function normQuery(text) { return String(text == null ? '' : text).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase(); }
+  function cachedSearch(key) {
+    var hit = searchCache.get(key);
+    if (!hit) return null;
+    if (Date.now() >= hit.until) { searchCache.delete(key); return null; }
+    return hit.list;
+  }
+  function rememberSearch(key, list) {
+    searchCache.delete(key);
+    searchCache.set(key, { list: list, until: Date.now() + (list.length ? SEARCH_TTL_MS : SEARCH_EMPTY_TTL_MS) });
+    while (searchCache.size > SEARCH_CACHE_MAX) searchCache.delete(searchCache.keys().next().value);
+  }
 
   function parseCoords(text) {
     var m = /^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/.exec(text);
@@ -1169,11 +1425,11 @@
     return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat: lat, lon: lon } : null;
   }
   function closeResults() { $results.hidden = true; $q.setAttribute('aria-expanded', 'false'); $q.removeAttribute('aria-activedescendant'); activeIdx = -1; }
-  function renderResults(list, message) {
+  function renderResults(list, message, cls) {
     results = list;
     $results.innerHTML = '';
     if (message) {
-      var li = document.createElement('li'); li.className = 'search-msg'; li.setAttribute('role', 'presentation'); li.textContent = message; $results.appendChild(li);
+      var li = document.createElement('li'); li.className = 'search-msg' + (cls ? ' ' + cls : ''); li.setAttribute('role', 'presentation'); li.textContent = message; $results.appendChild(li);
     }
     list.forEach(function (r, i) {
       var li = document.createElement('li');
@@ -1196,29 +1452,58 @@
     var label = r.name.split(',').slice(0, 2).join(',').trim();
     setObserver({ lat: r.lat, lon: r.lon, label: label }, { fly: true, zoom: 11, toast: 'Pin set at ' + label });
   }
+  /** Nothing is in flight any more for what was typed: drop the pending request and any "pick the first result" wish. */
+  function cancelSearch() {
+    if (searchAbort) { searchAbort.abort(); searchAbort = null; }
+    searchingKey = ''; pickFirstWhenDone = false; searchSeq++;
+  }
+  /** Typing: resolve only what needs no network. NEVER starts a request. */
+  function onTyping() {
+    cancelSearch();
+    var text = $q.value.trim();
+    if (text.length < 2) { resultsFor = ''; closeResults(); return; }
+    resultsFor = text;
+    var c = parseCoords(text);
+    if (c) { renderResults([{ name: fmtCoord(c.lat, c.lon) + ', pasted coordinates', lat: c.lat, lon: c.lon }]); return; }
+    var key = normQuery(text), hit = cachedSearch(key);
+    if (hit) { renderResults(hit, hit.length ? '' : 'No places found for “' + text + '”.'); return; }
+    renderResults([], 'Press Enter to search', 'search-hint');
+  }
+  /** Enter / Go / the Search button: the one place a geocode request is made. */
   function runSearch(text) {
     text = text.trim();
     if (text.length < 2) { closeResults(); return; }
     resultsFor = text;
     var c = parseCoords(text);
     if (c) { renderResults([{ name: fmtCoord(c.lat, c.lon) + ', pasted coordinates', lat: c.lat, lon: c.lon }]); return; }
-    if (searchAbort) searchAbort.abort();
+    var key = normQuery(text), hit = cachedSearch(key);
+    if (hit) {                                                   // same search again: answered from memory, no request
+      renderResults(hit, hit.length ? '' : 'No places found for “' + text + '”.');
+      if (pickFirstWhenDone && hit.length) pickResult(0);
+      pickFirstWhenDone = false;
+      return;
+    }
+    if (searchAbort && searchingKey === key) return;             // identical search already running: wait for it
+    if (searchAbort) searchAbort.abort();                        // a different, now stale one: drop it
     var ctrl = searchAbort = new AbortController(), my = ++searchSeq;
+    searchingKey = key;
     renderResults([], 'Searching…');
-    Fleet.fetchJson('/api/geocode?q=' + encodeURIComponent(text), ctrl.signal).then(function (data) {
+    Fleet.fetchJson('/api/geocode?q=' + encodeURIComponent(key), ctrl.signal, 0, 'default').then(function (data) {
       if (my !== searchSeq) return;
+      searchAbort = null; searchingKey = '';
       var list = (data && data.results || []).filter(function (r) { return isNum(r.lat) && isNum(r.lon); });
+      rememberSearch(key, list);
       renderResults(list, list.length ? '' : 'No places found for “' + text + '”.');
       if (pickFirstWhenDone && list.length) { pickFirstWhenDone = false; pickResult(0); }
       pickFirstWhenDone = false;
     }, function (err) {
       if (err && err.name === 'AbortError') return;
       if (my !== searchSeq) return;
+      searchAbort = null; searchingKey = ''; pickFirstWhenDone = false;
       renderResults([], err && err.status === 429 ? 'Search is busy — try again in a few seconds.' : 'Search is unavailable right now. You can still click the map.');
     });
   }
-  var runSearchDebounced = debounce(runSearch, 380);
-  $q.addEventListener('input', function () { runSearchDebounced($q.value); });
+  $q.addEventListener('input', onTyping);
   $q.addEventListener('keydown', function (e) {
     var opts = $$('[role=option]', $results);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1230,18 +1515,24 @@
       opts[activeIdx].scrollIntoView({ block: 'nearest' });
     } else if (e.key === 'Escape') { closeResults(); }
   });
+  // Enter, the phone's "Go" key and the Search button all arrive here (the field sits in a <form>).
   $('#search').addEventListener('submit', function (e) {
     e.preventDefault();
     var text = $q.value.trim();
     if (activeIdx >= 0 && resultsFor === text) return pickResult(activeIdx);
     if (results.length && resultsFor === text) return pickResult(0);
-    // Enter pressed before the debounced search ran: act on what is typed now, not on stale results
+    // Enter again while that very search is still running: "take the first result as soon as it is there"
+    if (searchAbort && searchingKey === normQuery(text)) { pickFirstWhenDone = true; return; }
     var c = parseCoords(text);
     if (c) { closeResults(); setObserver(c, { fly: true, zoom: 11 }); $q.value = ''; return; }
-    pickFirstWhenDone = true;
     runSearch(text);
   });
-  $q.addEventListener('blur', function () { setTimeout(closeResults, 120); });
+  // The button must not take focus from the field (that would blur it and close the list a moment later).
+  $('#btn-search').addEventListener('pointerdown', function (e) { e.preventDefault(); });
+  // closing on blur is delayed so a tap on a result still lands; coming back to the field cancels a pending close
+  var blurTimer = 0;
+  $q.addEventListener('blur', function () { clearTimeout(blurTimer); blurTimer = setTimeout(closeResults, 120); });
+  $q.addEventListener('focus', function () { clearTimeout(blurTimer); });
 
   function locate() {
     state.geoMsg = '';
@@ -1383,7 +1674,7 @@
   $dialog.addEventListener('change', function (e) {
     var t = e.target;
     if (t.name === 'units') { settings.units = t.value; renderZoneOptions(); renderMapNote(); }
-    else if (t.name === 'zone') { settings.zoneKm = parseInt(t.value, 10); if (zoneCircle) zoneCircle.setRadius(settings.zoneKm * 1000); }
+    else if (t.name === 'zone') { settings.zoneKm = parseInt(t.value, 10); if (state.observer) layer.setZone(settings.zoneKm * 1000); }
     else if (t.name === 'icon') { settings.iconScale = parseFloat(t.value); layer.setIconScale(settings.iconScale); }
     else if (t.name === 'ui') { settings.ui = t.value; applyUi(); }
     else if (t.name === 'theme') { settings.theme = t.value; applyTheme(); }
@@ -1574,7 +1865,7 @@
   /** Label text, observed trail and predicted path of one aircraft: needed at ~1 Hz, not per frame. */
   function domeExtrasFor(rec, tp, alt, o3, now) {
     var ac = rec.ac, route = routeStates.get(rec.hex), trail = [], future = [], k;
-    var dest = route && route.state === 'ok' && route.route.destination ? (route.route.destination.iata || route.route.destination.icao || '') : '';
+    var dest = route && route.state === 'ok' && !route.approximate && route.route.destination ? (route.route.destination.iata || route.route.destination.icao || '') : '';
     var altM = alt * Geo.FT;
     for (k = Math.max(0, rec.trail.length - 30); k < rec.trail.length; k++) {
       var l = Geo.lookAngles(o3, { lat: rec.trail[k].lat, lon: rec.trail[k].lon, altM: altM });
@@ -1763,7 +2054,7 @@
     if ((P.mode === 'strip' || P.mode === 'map') && state.layoutOverride !== P.mode) { state.layoutOverride = P.mode; onLayoutChange(); }
     if (!h) return;
     var cur = state.observer;
-    if (cur && Math.abs(cur.lat - h.lat) < 1e-4 && Math.abs(cur.lon - h.lon) < 1e-4 && (!h.zoom || h.zoom === map.getZoom())) return;
+    if (cur && Math.abs(cur.lat - h.lat) < 1e-4 && Math.abs(cur.lon - h.lon) < 1e-4 && (!h.zoom || h.zoom === roundZoom(map.getZoom()))) return;
     setObserver({ lat: h.lat, lon: h.lon }, { fly: false });
     revealLatLng([h.lat, h.lon], h.zoom || map.getZoom(), false);
   });
@@ -1792,7 +2083,7 @@
 
   // Handle for automated tests and debugging (read-only use).
   window.__overheadSky = {
-    map: map, layer: layer, store: store, state: state, poller: poller, settings: settings, routeBook: routeBook,
+    map: map, smoothZoom: smoothZoom, layer: layer, store: store, state: state, poller: poller, settings: settings, routeBook: routeBook,
     select: select, setObserver: setObserver, refreshAll: refreshAll, sky: sky, tick: tick, getPlan: getPlan, routeStates: routeStates,
     setMode: setMode, setDome: setDome, domeItems: domeItems, getDome: function () { return state.mode === 'ceiling' ? dome : stripDome; },
     applyLayout: applyLayout

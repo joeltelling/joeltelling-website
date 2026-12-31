@@ -10,9 +10,15 @@ const DEFAULT_PHOTO_HOSTS = [
   'image.airport-data.com',
   'airport-data.com',
   'www.airport-data.com',
-  'hexdb.io',
   '*.planespotters.net',
 ];
+/** Only allowed while the hexdb fallback is switched on (HEXDB_ENABLED=1). */
+const HEXDB_PHOTO_HOST = 'hexdb.io';
+
+function parseBoolEnv(value, fallback = false) {
+  if (value === undefined || value === '') return fallback;
+  return /^(1|true|yes|on)$/i.test(String(value).trim());
+}
 
 const DEFAULT_USER_AGENT = 'OverheadSky/1.0 (open-source hobby flight viewer)';
 
@@ -44,6 +50,12 @@ function merge(base, over) {
  * `overrides` (used by tests to shorten TTLs, point at mocks, ...).
  */
 function loadConfig(env = process.env, overrides = {}) {
+  // hexdb.io (photo fallback) is OFF: its 2026-11-30 terms need a paid plan for a public-facing app. The code stays so
+  // it can be switched back on with HEXDB_ENABLED=1 once that is settled (see docs/DATA-SOURCES-AND-LIMITS.md).
+  const hexdbEnabled = parseBoolEnv(env.HEXDB_ENABLED, false);
+  // OpenSky is OFF: its rules (2026-12) allow API use by a public hobby app only if the owner also feeds OpenSky with an
+  // ADS-B receiver, and it will not whitelist cloud servers. Switch on with OPENSKY_ENABLED=1 once a feeder is running.
+  const openskyEnabled = parseBoolEnv(env.OPENSKY_ENABLED, false);
   const base = {
     port: parseIntEnv(env.PORT, 8787),
     host: env.HOST || '0.0.0.0',
@@ -58,6 +70,7 @@ function loadConfig(env = process.env, overrides = {}) {
       adsbfi: stripSlash(env.ADSBFI_BASE || 'https://opendata.adsb.fi'),
       opensky: stripSlash(env.OPENSKY_BASE || 'https://opensky-network.org'),
       adsbdb: stripSlash(env.ADSBDB_BASE || 'https://api.adsbdb.com'),
+      vrs: stripSlash(env.VRS_BASE || 'https://vrs-standing-data.adsb.lol'),
       hexdb: stripSlash(env.HEXDB_BASE || 'https://hexdb.io'),
       nominatim: stripSlash(env.NOMINATIM_BASE || 'https://nominatim.openstreetmap.org'),
     },
@@ -65,6 +78,7 @@ function loadConfig(env = process.env, overrides = {}) {
     upstreamTimeoutMs: 6000,
 
     aircraft: {
+      openskyEnabled,        // OPENSKY_ENABLED=1: add OpenSky as the last fail-over source (default OFF, no requests are made)
       defaultRadiusNm: 100,
       maxRadiusNm: 500,
       minRadiusNm: 1,
@@ -81,6 +95,13 @@ function loadConfig(env = process.env, overrides = {}) {
       maxTotal: 15000,       // records kept after merging all tiles
       maxBytes: 8 * 1024 * 1024, // upstream body cap for aircraft queries (real ones are ~1-2 MB)
       maxInflightPerClient: 2, // concurrent upstream fetches one client may have started
+      // "Empty means ask again": a healthy source that returns ZERO aircraft is asked about with ONE more source.
+      emptyRetry: true,
+      emptyCellDeg: 2,             // "primary is empty here" is remembered per cell of this size ...
+      emptyCellTtlMs: 10 * MIN,    // ... for this long (then the primary is probed again)
+      emptyAllTtlMs: 60 * 1000,    // two sources both empty: a real empty sky, do not ask twice for this long
+      emptyRetryMaxWaitMs: 800,    // the optional extra call waits at most this long for a throttle (else it is skipped)
+      emptyMemoryMax: 2000,        // bound of each of the two memories
     },
 
     throttle: {
@@ -96,21 +117,38 @@ function loadConfig(env = process.env, overrides = {}) {
       concurrency: 4,
       maxEntries: 5000,
       maxQueue: 100,         // lookups that may wait for a free slot; more fail fast ('busy')
-      ratePerS: 10,          // global ceiling of upstream lookups (all clients together)
-      burst: 20,
+      ratePerS: 5,           // global ceiling of upstream lookups (all clients together); adsbdb's own limit is 512/min/IP
+      burst: 10,
       maxWaitMs: 8000,       // longest a lookup may wait for its rate slot before it fails fast
+      timeoutMs: 4000,       // per-lookup deadline (headers + body)
     },
-    // deadlineMs: after this /api/routes answers with what it has (the rest: null + errors[]).
-    routes: { maxCallsigns: 40, hitTtlMs: 6 * HOUR, missTtlMs: 20 * MIN, deadlineMs: 8000 },
+    // VRS "standing data" (CC0, mirrored on a CDN by adsb.lol): one small static JSON file per callsign.
+    vrs: {
+      concurrency: 8,
+      maxEntries: 5000,
+      maxQueue: 200,
+      ratePerS: 20,          // a CDN-served static file; far above real use (tens per minute), still bounded
+      burst: 40,
+      maxWaitMs: 8000,
+      timeoutMs: 4000,
+    },
+    // Upstream trouble handling shared by both route providers: a 429 (or 503 with Retry-After) pauses that
+    // provider for Retry-After seconds clamped to [min, max]; nothing is cached while it is paused.
+    cooldown: { minMs: 15 * 1000, maxMs: 5 * MIN },
+    // deadlineMs: /api/routes answers after this long with what it has; callsigns still being resolved are listed in
+    // pending[] and keep running in the background, so the next poll finds them cached.
+    // hitTtlMs: a resolved route (either provider). missTtlMs: "this provider has no entry" (final for the day).
+    routes: { maxCallsigns: 40, hitTtlMs: 6 * HOUR, missTtlMs: HOUR, deadlineMs: 3000 },
     info: { hitTtlMs: 24 * HOUR, missTtlMs: HOUR },
 
     photo: {
-      allowHosts: DEFAULT_PHOTO_HOSTS,
+      hexdbEnabled,           // HEXDB_ENABLED=1: also try hexdb.io when adsbdb has no photo (default OFF, no requests are made)
+      allowHosts: hexdbEnabled ? [...DEFAULT_PHOTO_HOSTS, HEXDB_PHOTO_HOST] : DEFAULT_PHOTO_HOSTS,
       allowHttp: false,       // tests only: permit http:// image URLs
       maxBytes: 3 * 1024 * 1024,
       maxRedirects: 2,
       timeoutMs: 6000,
-      deadlineMs: 15000,      // total budget across adsbdb + hexdb + image fetches
+      deadlineMs: 15000,      // total budget across adsbdb (+ hexdb when enabled) + image fetches
       maxEntries: 150,        // cached photos (the byte cap below is the real limit)
       maxNegativeEntries: 5000, // remembered "no photo" answers (tiny tombstones, kept apart from photos)
       concurrency: 6,         // photo resolutions running at once (each makes up to 3 outbound calls)
@@ -148,4 +186,4 @@ function loadConfig(env = process.env, overrides = {}) {
   return merge(base, overrides);
 }
 
-module.exports = { loadConfig, merge, DEFAULT_PHOTO_HOSTS, DEFAULT_USER_AGENT };
+module.exports = { loadConfig, merge, parseBoolEnv, DEFAULT_PHOTO_HOSTS, HEXDB_PHOTO_HOST, DEFAULT_USER_AGENT };

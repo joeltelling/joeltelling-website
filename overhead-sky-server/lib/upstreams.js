@@ -66,7 +66,7 @@ function createAircraftUpstreams({ config, http }) {
     },
   };
 
-  return [adsbLol, adsbFi, openSky];
+  return cap.openskyEnabled ? [adsbLol, adsbFi, openSky] : [adsbLol, adsbFi];
 }
 
 module.exports = { createAircraftUpstreams };

@@ -1,10 +1,8 @@
 'use strict';
 
 const { AsyncCache } = require('./cache');
-const { isOk, statusError } = require('./http');
 const { num, str } = require('./normalize');
-const { createLimiter } = require('./util');
-const { TokenBucket } = require('./throttle');
+const { createProvider } = require('./provider');
 
 /**
  * adsbdb.com client (callsign -> route, ICAO24 -> airframe info), cached and coalesced.
@@ -14,37 +12,21 @@ const { TokenBucket } = require('./throttle');
  *   aircraft(hex) -> AircraftRecord | null
  * Both THROW UpstreamError on upstream trouble; errors are never cached.
  *
- * Load protection (all callers share one adsbdb): a global token bucket caps the lookup RATE,
- * a bounded queue caps how much work can pile up, and a lookup whose requester has gone away
- * (AbortSignal) is dropped while still queued. Overload shows up as UpstreamError('busy').
+ * Load protection (all callers share one adsbdb, see lib/provider.js): a global token bucket caps the lookup
+ * RATE, a bounded queue caps how much work can pile up, a lookup whose requester has gone away (AbortSignal)
+ * is dropped while still queued, and a 429 pauses the provider (Retry-After, clamped). Overload and the pause
+ * show up as UpstreamError('busy'). Since 2026-12 adsbdb is the FALLBACK route source (lib/routes.js asks VRS
+ * first); its answers are kept in memory only, never persisted (its licence forbids copying into other databases).
  */
 function createAdsbdb({ config, http, health }) {
   const base = config.bases.adsbdb;
-  const limit = createLimiter(config.adsbdb.concurrency, { maxQueue: config.adsbdb.maxQueue });
-  const bucket = new TokenBucket(config.adsbdb.ratePerS, config.adsbdb.burst);
+  const provider = createProvider({ name: 'adsbdb', cfg: config.adsbdb, cooldown: config.cooldown, http, health });
   const routeCache = new AsyncCache({ maxEntries: config.adsbdb.maxEntries });
   const aircraftCache = new AsyncCache({ maxEntries: config.adsbdb.maxEntries });
 
   /** GET a v0 endpoint. Returns the `response` object, or null for "unknown". */
   async function fetchResponse(path, signal) {
-    let res;
-    try {
-      await bucket.acquire(config.adsbdb.maxWaitMs); // reserve a rate slot first: FIFO, fails fast when overloaded
-      res = await limit(() => http.getJson(`${base}${path}`), { signal });
-    } catch (err) {
-      if (err.kind !== 'busy') health.fail('adsbdb', err.message); // our own overload says nothing about adsbdb
-      throw err;
-    }
-    const { status, json } = res;
-    if (status === 404 || status === 400) {
-      health.ok('adsbdb'); // a clean "unknown" is a healthy answer
-      return null;
-    }
-    if (!isOk(status)) {
-      health.fail('adsbdb', `status ${status}`);
-      throw statusError(res);
-    }
-    health.ok('adsbdb');
+    const json = await provider.getJson(`${base}${path}`, { signal });
     // Unknown entities come back as {"response":"unknown callsign"} (a string).
     return json && typeof json.response === 'object' ? json.response : null;
   }
@@ -108,6 +90,8 @@ function createAdsbdb({ config, http, health }) {
       });
       return value;
     },
+    /** Milliseconds until adsbdb may be called again after a 429 (0 = not paused). */
+    cooldownMs: () => provider.cooldownMs(),
     /** @param {string} hex 6 lowercase hex chars */
     async aircraft(hex) {
       const { value } = await aircraftCache.get(hex, async () => {

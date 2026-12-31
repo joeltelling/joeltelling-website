@@ -18,21 +18,70 @@ const { TokenBucket } = require('./throttle');
  *     all concurrent callers; if it fails an expired entry (<= 30 s old) is served stale.
  *  3. A fetch covers the circle with 1 (<= 250 nm) or up to 7 tiles; each tile is a point
  *     query with fail-over adsb.lol -> adsb.fi -> OpenSky, gated by a global token bucket.
+ *  4. "Empty means ask again": some feeds answer a healthy ZERO for a region another feed covers
+ *     (adsb.lol for Delhi / Mumbai). When the first healthy source returns no aircraft for a tile, ONE
+ *     more healthy source is asked before an empty sky is shown. If it has aircraft, "source X is empty
+ *     here" is remembered for that 2-degree cell for `emptyCellTtlMs` (10 min): later polls ask the other
+ *     sources first and X goes to the back (re-probed after the TTL). If it is empty too the sky really is
+ *     empty and nobody is asked again for `emptyAllTtlMs`. The extra call never waits long for a throttle
+ *     (bucket busy = skipped) and never goes to a source that is cooling down after a failure.
  */
 function createAircraftService({ config, upstreams, health, limiter = null, log = () => {}, now = Date.now }) {
   const cfg = config.aircraft;
   const globalBucket = new TokenBucket(config.throttle.globalRatePerS, config.throttle.globalBurst, now);
   const cooldownUntil = new Map(); // upstream name -> epoch ms until which it is tried last
+  const emptyVerdicts = new Map(); // `${cell}|${upstream}` -> epoch ms until "this upstream answers empty here although others have aircraft"
+  const allEmptyUntil = new Map(); // cell -> epoch ms until which every asked upstream agreed the sky is empty (do not ask twice)
   const cache = new AsyncCache({ maxEntries: cfg.maxEntries, retainMs: cfg.staleMs, now });
 
+  /** 2-degree cell of a tile centre; the unit of the "primary is empty here" memory. */
+  function cellOf(tile) {
+    const size = cfg.emptyCellDeg;
+    return `${Math.floor((tile.lat + 90) / size)},${Math.floor((tile.lon + 180) / size)}`;
+  }
+
+  function isEmptyHere(cell, name) {
+    const k = `${cell}|${name}`;
+    const until = emptyVerdicts.get(k);
+    if (until === undefined) return false;
+    if (now() < until) return true;
+    emptyVerdicts.delete(k); // expired: the upstream gets probed again
+    return false;
+  }
+
+  function rememberEmpty(map, key, ttlMs) {
+    map.delete(key);
+    map.set(key, now() + ttlMs);
+    // bounded: drop expired entries first, then the oldest
+    if (map.size > cfg.emptyMemoryMax) {
+      const t = now();
+      for (const [k, until] of map) if (until <= t) map.delete(k);
+      while (map.size > cfg.emptyMemoryMax) map.delete(map.keys().next().value);
+    }
+  }
+
+  function isAllEmpty(cell) {
+    const until = allEmptyUntil.get(cell);
+    if (until === undefined) return false;
+    if (now() < until) return true;
+    allEmptyUntil.delete(cell);
+    return false;
+  }
+
   /** Upstreams to try, in order. Ones that failed recently go to the back (not out) so that a
-   *  total outage still probes everything. Without any recent failure this is the plain order. */
-  function candidateOrder() {
+   *  total outage still probes everything; ones known to answer empty for this cell go behind the
+   *  healthy others (still ahead of the failing ones). Without any memory this is the plain order. */
+  function candidateOrder(cell) {
     const t = now();
     const healthy = [];
+    const emptyHere = [];
     const cooling = [];
-    for (const u of upstreams) (cooldownUntil.get(u.name) > t ? cooling : healthy).push(u);
-    return [...healthy, ...cooling];
+    for (const u of upstreams) {
+      if (cooldownUntil.get(u.name) > t) cooling.push(u);
+      else if (cell !== undefined && isEmptyHere(cell, u.name)) emptyHere.push(u);
+      else healthy.push(u);
+    }
+    return [...healthy, ...emptyHere, ...cooling];
   }
 
   /**
@@ -41,18 +90,27 @@ function createAircraftService({ config, upstreams, health, limiter = null, log 
    * Each attempt needs the upstream's own bucket (if any) and then a global token. A busy
    * per-upstream bucket only skips THAT upstream (the next one may well answer); the global
    * bucket being busy means we are saturated overall, so the tile fails with 'busy'.
+   *
+   * An EMPTY answer from the first healthy source is not trusted yet: one more healthy source is asked
+   * (see the file comment). That optional second call is best effort: it only runs if the throttles
+   * grant it almost at once, and if it fails or is skipped the first (empty) answer stands.
    */
   async function queryPoint(tile, deadline) {
     let lastErr = null;
     let skippedBusy = false;
-    const order = candidateOrder();
+    const cell = cellOf(tile);
+    const order = candidateOrder(cell);
+    let firstEmpty = null; // { source, aircraft: [] } once the first source said "nothing here"
+    const askAgain = isAllEmpty(cell) ? false : cfg.emptyRetry;
     for (let i = 0; i < order.length; i++) {
       const up = order[i];
       if (now() >= deadline) break;
+      const extra = firstEmpty !== null;
+      if (extra && (cooldownUntil.get(up.name) > now() || isEmptyHere(cell, up.name))) continue; // a failing / known-empty source is no second opinion
       try {
         if (up.bucket) {
           // Do not queue long on a throttled backup while another upstream is still untried.
-          const maxWait = i < order.length - 1 ? config.throttle.fallbackMaxWaitMs : config.throttle.maxWaitMs;
+          const maxWait = extra ? cfg.emptyRetryMaxWaitMs : i < order.length - 1 ? config.throttle.fallbackMaxWaitMs : config.throttle.maxWaitMs;
           try {
             await up.bucket.acquire(maxWait);
           } catch (err) {
@@ -63,21 +121,41 @@ function createAircraftService({ config, upstreams, health, limiter = null, log 
             throw err;
           }
         }
-        await globalBucket.acquire(config.throttle.maxWaitMs);
+        await globalBucket.acquire(extra ? cfg.emptyRetryMaxWaitMs : config.throttle.maxWaitMs);
         const aircraft = await up.query(tile);
         health.ok(up.name);
         cooldownUntil.delete(up.name);
-        return { source: up.name, aircraft };
+        if (aircraft.length > 0) {
+          emptyVerdicts.delete(`${cell}|${up.name}`);
+          if (extra) {
+            // The first source is blind here: remember it so the next polls do not waste the extra call.
+            rememberEmpty(emptyVerdicts, `${cell}|${firstEmpty.source}`, cfg.emptyCellTtlMs);
+            allEmptyUntil.delete(cell);
+          }
+          return { source: up.name, aircraft };
+        }
+        if (extra) {
+          // Two independent sources agree: a genuinely empty sky. Report the first, do not ask again for a while.
+          rememberEmpty(allEmptyUntil, cell, cfg.emptyAllTtlMs);
+          return firstEmpty;
+        }
+        firstEmpty = { source: up.name, aircraft };
+        if (!askAgain) return firstEmpty;
       } catch (err) {
-        if (err instanceof UpstreamError && err.kind === 'busy') throw err; // our own throttle, not the upstream's fault
+        if (err instanceof UpstreamError && err.kind === 'busy') {
+          if (extra) return firstEmpty; // our own throttle: keep the answer we already have
+          throw err; // our own throttle, not the upstream's fault
+        }
         const msg = err instanceof UpstreamError ? err.message : 'internal';
         health.fail(up.name, msg);
         // Honour Retry-After (adsb.lol answers 429 with one) but never cool down for less than the default.
         cooldownUntil.set(up.name, now() + Math.max(cfg.cooldownMs, (err && err.retryAfterMs) || 0));
         log(`[upstream] ${up.name} failed: ${msg}`);
+        if (extra) return firstEmpty; // at most ONE extra call per query: the empty answer stands
         lastErr = err instanceof UpstreamError ? err : new UpstreamError('unavailable');
       }
     }
+    if (firstEmpty) return firstEmpty; // nobody could (or may) give a second opinion
     // Throttled upstreams were skipped: that is our own load shedding, retrying shortly is the right advice.
     throw skippedBusy ? new UpstreamError('busy') : lastErr || new UpstreamError('unavailable');
   }

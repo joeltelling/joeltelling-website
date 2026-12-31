@@ -5,7 +5,8 @@
  * (see SPEC.md §2). Zero runtime dependencies; start with `node server.js`.
  *
  * Env: PORT (8787), HOST (0.0.0.0), PUBLIC_DIR (./public), TRUST_PROXY=1,
- *      ADSBLOL_BASE / ADSBFI_BASE / OPENSKY_BASE / ADSBDB_BASE / HEXDB_BASE / NOMINATIM_BASE.
+ *      ADSBLOL_BASE / ADSBFI_BASE / OPENSKY_BASE / ADSBDB_BASE / VRS_BASE / HEXDB_BASE / NOMINATIM_BASE,
+ *      HEXDB_ENABLED=1 (re-enable the hexdb.io photo fallback; OFF by default).
  */
 
 const http = require('node:http');
@@ -16,6 +17,8 @@ const { createHealth } = require('./lib/health');
 const { createAircraftUpstreams } = require('./lib/upstreams');
 const { createAircraftService } = require('./lib/aircraft');
 const { createAdsbdb } = require('./lib/adsbdb');
+const { createVrs } = require('./lib/vrs');
+const { createRouteService } = require('./lib/routes');
 const { createPhotoService } = require('./lib/photo');
 const { createGeocoder } = require('./lib/geocode');
 const { createApi } = require('./lib/api');
@@ -52,7 +55,7 @@ function createApp(overrides = {}) {
 
   const httpClient = createHttp({ userAgent: config.userAgent, defaultTimeoutMs: config.upstreamTimeoutMs });
   const limiter = new RateLimiter(config.rateLimit);
-  const health = createHealth(['adsb.lol', 'adsb.fi', 'opensky', 'adsbdb', 'hexdb', 'nominatim']);
+  const health = createHealth(['adsb.lol', 'adsb.fi', ...(config.aircraft.openskyEnabled ? ['opensky'] : []), 'adsbdb', 'vrs', ...(config.photo.hexdbEnabled ? ['hexdb'] : []), 'nominatim']);
   const aircraft = createAircraftService({
     config,
     upstreams: createAircraftUpstreams({ config, http: httpClient }),
@@ -61,9 +64,11 @@ function createApp(overrides = {}) {
     log,
   });
   const adsbdb = createAdsbdb({ config, http: httpClient, health });
+  const vrs = createVrs({ config, http: httpClient, health });
+  const routeService = createRouteService({ vrs, adsbdb });
   const photo = createPhotoService({ config, http: httpClient, adsbdb, health });
   const geocoder = createGeocoder({ config, http: httpClient, health });
-  const api = createApi({ config, aircraft, adsbdb, photo, geocoder, health, limiter, startedAt });
+  const api = createApi({ config, aircraft, adsbdb, routeService, photo, geocoder, health, limiter, startedAt });
   const serveStatic = createStatic({ root: config.publicDir });
 
   // [path pattern, rate-limit class, handler]
@@ -160,6 +165,7 @@ function createApp(overrides = {}) {
       server.closeIdleConnections();
       aircraft.close();
       adsbdb.close();
+      vrs.close();
       photo.close();
       geocoder.close();
       limiter.close();
