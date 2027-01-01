@@ -151,3 +151,45 @@ nav a{padding:12px 4px}
 .article a{font-weight:900}
 .article .home{display:flex;align-items:center;gap:10px;text-decoration:none}
 .article .home img{width:42px;border-radius:11px;border:2px solid}
+
+/* Give the score controls room on small phones and while the keyboard is up. */
+.pill,.tools button{min-height:44px}
+.x,.money button{flex:0 0 44px;width:44px;height:44px}
+.removable :is(.entry,.labels){grid-template-columns:minmax(0,1fr) clamp(74px,21vw,118px) 44px;gap:5px}
+.box:has([aria-invalid=true]),.money:has([aria-invalid=true]:enabled){border-color:#ac2631}
+.money:has([aria-invalid=true]:enabled)~#hint{color:#ac2631}
+.name .trim,.primary .trim{white-space:normal;overflow-wrap:anywhere;min-width:0}
+.primary .trim{padding-block:5px}
+.player .plus,.total{flex:none}
+dialog[open]:has(#bank){max-height:min(94dvh,var(--visible,94dvh));padding-bottom:0}
+.actions{position:sticky;bottom:0;background:var(--paper);padding:10px 0 17px;margin-top:6px}
+#bank{font-size:clamp(17px,5vw,24px);overflow-wrap:anywhere}
+@media(max-width:440px){
+  .player.large-total{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:5px 10px}
+  .large-total .die,.large-total .plus{grid-row:1/3}
+  .large-total .total{grid-column:2}
+  .large-total .plus{grid-column:3}
+}
+@media(max-width:340px){
+  .player{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 8px}
+  .player .die,.player .plus{grid-row:1/3}
+  .player .plus{grid-column:3}
+  .player .total{grid-column:2;font-size:20px}
+  .removable .box .die{display:none}
+  .money input{font-size:28px}
+  dialog{padding-inline:10px;width:calc(100% - 24px)}
+}
+@media(max-height:470px) and (min-width:500px){
+  dialog[open]:has(#bank){width:min(700px,96vw);padding:4px 14px 0}
+  dialog:has(#bank) .ruled{margin:0 0 6px;padding:0}
+  dialog:has(#bank) h2{font-size:21px}
+  .money{padding:0 6px}
+  .money input{font-size:26px}
+  .chips{margin:6px 0}
+  dialog:has(#bank)>label{display:flex;align-items:center;gap:10px;white-space:nowrap}
+  #card{margin:0;min-height:44px;flex:1}
+  #hint{margin:4px 0}
+  .actions{margin:0;padding:6px 0 10px}
+  .actions button{min-height:44px}
+}
+.money input{min-height:44px}.tools button{min-width:44px}

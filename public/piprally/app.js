@@ -27,13 +27,86 @@ const key = 'pip-rally-v1'
 const blank = () => ({name:'',score:'',id:Math.random().toString(36).slice(2)})
 const fresh = () => ({game:null,history:[],draft:{players:[blank(),blank()],goal:10000}})
 let state = fresh(), editing = false, draft, timer
-try {state = JSON.parse(localStorage.getItem(key)) || fresh()} catch {}
-function save(){
-  try {
-    localStorage.setItem(key,JSON.stringify(state))
-    $('#save').innerHTML = icon('save')+'Saved on this device'
-  } catch { $('#save').textContent = 'Storage unavailable. Keep this tab open.' }
+let snapshot = null, pending = false, customGoal = false
+const footer = $('#save')
+function validBoard(board, setup = false){
+  const whole = n => Number.isSafeInteger(n) && n >= 0
+  if (!board || !whole(board.goal) || board.goal > 999999999 || (!setup && !board.goal)) return false
+  const list = board.players
+  if (!Array.isArray(list) || list.length < 2) return false
+  if (!setup && (!whole(board.current) || board.current >= list.length)) return false
+  const ids = new Set()
+  return list.every(p => {
+    if (!p || typeof p.name !== 'string' || typeof p.id !== 'string' || !p.id || ids.has(p.id)) return false
+    ids.add(p.id)
+    if (setup && p.score === '') return true
+    const score = setup && typeof p.score === 'string' && /^\d+$/.test(p.score) ? Number(p.score) : p.score
+    return whole(score) && score <= (setup ? 999999999 : 1199999998)
+  })
 }
+function loadSnapshot(raw){
+  snapshot = raw
+  footer.innerHTML = icon('save')+'Saved on this device'
+  if (raw === null) return fresh()
+  try {
+    const saved = JSON.parse(raw)
+    if (validBoard(saved?.game)) {
+      const history = Array.isArray(saved.history) ? saved.history : []
+      if (!history.every(h => validBoard(h?.before) && typeof h.title === 'string' && typeof h.detail === 'string')) {
+        footer.textContent = 'Scores restored. Damaged undo history was skipped.'
+        return {game:saved.game, draft:null, history:[]}
+      }
+      return {game:saved.game, history, draft:null}
+    }
+    if (saved?.game === null && validBoard(saved.draft, true)) {
+      return {game:null, draft:saved.draft, history:[]}
+    }
+  } catch {}
+  footer.textContent = 'Could not restore the saved game. Enter new scores to start over.'
+  return fresh()
+}
+function storageError(){
+  footer.textContent = 'Storage unavailable. Keep this tab open.'
+}
+try { state = loadSnapshot(localStorage.getItem(key)) } catch { storageError() }
+
+// Always compare against the copy we last read, including after a tab was suspended.
+// Never write when restoring, rendering, or receiving a change from another tab.
+function refresh(conflict = false){
+  let latest
+  try { latest = localStorage.getItem(key) } catch { storageError(); return false }
+  if (latest === snapshot) return false
+  const interrupted = conflict || pending || editing || modal.open
+  pending = false
+  modal.close()
+  state = loadSnapshot(latest)
+  render()
+  if (!state.game) { wantsWake = false; syncDisplay() }
+  toast(interrupted ? 'Scores changed in another tab. Check them and retry your edit.' : 'Updated from another tab')
+  return true
+}
+function persist(){
+  if (!pending || refresh(true)) return
+  pending = false
+  try {
+    const next = JSON.stringify(state)
+    localStorage.setItem(key,next)
+    snapshot = next
+    footer.innerHTML = icon('save')+'Saved on this device'
+  } catch { storageError() }
+}
+// A navigation can cancel a queued lock request before its callback runs.
+window.addEventListener('pagehide',persist)
+function save(){
+  if (pending) return
+  pending = true
+  // Serialize the read, comparison and write across tabs, coalescing quick inputs.
+  if (navigator.locks) navigator.locks.request(key,persist).catch(() => { pending=false; storageError() })
+  else persist()
+}
+window.addEventListener('storage', e => { if (e.key === key || e.key === null) refresh() })
+window.addEventListener('pageshow', () => refresh())
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })
 function toast(text){
   clearTimeout(timer)
   $('#notice').textContent=text
@@ -50,11 +123,10 @@ modal.addEventListener('click',e=>{
   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) modal.close()
 })
 function render(){
-  save()
   editing=false
   document.body.classList.toggle('active',!!state.game)
   if(state.game) board()
-  else { draft=state.draft; setup() }
+  else { draft=state.draft; customGoal=!!draft.custom || ![5000,10000].includes(draft.goal); setup() }
 }
 function setup(){
   const remove=draft.players.length>2
@@ -65,50 +137,75 @@ function setup(){
       ${draft.players.map((p,i)=>`
         <div class="entry">
           <label class="box">${die(i)}<input aria-label="Player ${i+1} name" data-player="${i}" maxlength="30" autocomplete="off" placeholder="Player ${i+1}" value="${esc(p.name)}"></label>
-          <label class="box scorebox"><input inputmode="numeric" aria-label="Player ${i+1} points" data-score="${i}" maxlength="9" placeholder="0" value="${esc(p.score)}"></label>
+          <label class="box scorebox"><input inputmode="numeric" aria-label="Player ${i+1} points" data-score="${i}" placeholder="0" value="${esc(p.score)}"></label>
           ${remove?`<button class="x" data-action="remove" data-i="${i}" aria-label="Remove player ${i+1}">${icon('x')}</button>`:''}
         </div>`).join('')}
     </div>
     <button class="add" data-action="add">${icon('plus')}Add player</button>
     <div class="goal">
       <div class="label">${icon('trophy')}Winning score</div>
-      <div class="options">${[5000,10000,0].map(n=>`<button data-action="goal" data-i="${n}" aria-pressed="${n?draft.goal===n:![5000,10000].includes(draft.goal)}">${n?fmt(n):'Custom'}</button>`).join('')}</div>
-      ${![5000,10000].includes(draft.goal)?`<label class="box full"><input inputmode="numeric" id="custom" aria-label="Custom winning score" maxlength="9" placeholder="Enter winning score" value="${esc(draft.goal||'')}"></label>`:''}
+      <div class="options">${[5000,10000,0].map(n=>`<button data-action="goal" data-i="${n}" aria-pressed="${n?!customGoal&&draft.goal===n:customGoal}">${n?fmt(n):'Custom'}</button>`).join('')}</div>
+      ${customGoal?`<label class="box full"><input inputmode="numeric" id="custom" aria-label="Custom winning score" placeholder="Enter winning score" value="${esc(draft.goal||'')}"></label>`:''}
     </div>
     <div class="error" id="warning" role="alert"></div>
     <button class="primary" data-action="start">${editing?'Save changes':'Start game'} ${icon('arrow')}</button>`
+  setupWarning()
 }
 document.addEventListener('focusin',e=>{
   if(e.target.matches('input[inputmode=numeric]'))e.target.select()
 })
+function readNumber(el){
+  const raw = el.value.trim().replace(/[０-９٠-٩۰-۹]/g, c => String(c.charCodeAt(0) & 15))
+  const digits = raw.replaceAll(',','')
+  const max = el.id === 'points' ? 8 : 9
+  const valid = digits.length <= max && /^(?:[0-9]*|[0-9]{1,3}(?:,[0-9]{3})+)$/.test(raw)
+  el.setAttribute('aria-invalid',String(!valid))
+  if (valid && el.value !== digits) el.value = digits
+  return valid
+}
+function setupWarning(){
+  const invalid = app.querySelector('[aria-invalid=true]')
+  const reached = draft.goal && draft.players.some(p => Number(p.score) >= draft.goal)
+  $('#warning').textContent = invalid ? 'Enter whole numbers from 0 to 999,999,999. Check the highlighted fields.'
+    : reached ? 'A player has reached the goal. Saving will show final scores.' : ''
+  $('[data-action=start]').disabled = !!invalid
+  $('[data-action=add]').disabled = !!invalid
+}
 document.addEventListener('input',e=>{
   const el=e.target
-  if(el.inputMode==='numeric')el.value=el.value.replace(/[^0-9]/g,'')
+  if(!el.matches('input,select') || e.isComposing)return
+  const valid=el.inputMode!=='numeric' || readNumber(el)
   if(modal.open){
     if(el.id==='points'||el.id==='card')updateTurn()
     return
   }
   if(!el.matches('input'))return
-  if(el.id==='custom') draft.goal=Number(el.value)
-  if(el.hasAttribute('data-player')) draft.players[el.dataset.player].name=el.value
-  if(el.hasAttribute('data-score')) draft.players[el.dataset.score].score=el.value
-  if(!editing)save()
+  if(valid){
+    if(el.id==='custom') draft.goal=Number(el.value)
+    if(el.hasAttribute('data-player')) draft.players[el.dataset.player].name=el.value
+    if(el.hasAttribute('data-score')) draft.players[el.dataset.score].score=el.value
+    if(!editing)save()
+  }
+  setupWarning()
 })
 document.addEventListener('keydown',e=>{
   if(e.key!=='Enter'||!e.target.matches('input'))return
   e.preventDefault()
+  if(e.repeat || e.isComposing)return
   if(e.target.id==='points')return bank(false)
   if(e.target.hasAttribute('data-player')){
     const next=Number(e.target.dataset.player)+1
     const field=$(`[data-player="${next}"]`)
     if(field)field.focus()
-    else $('[data-action=add]').click()
+    else if(e.target.value.trim()) $('[data-action=add]').click()
+    else e.target.blur()
   }else e.target.blur()
 })
 function commit(next,title,detail){
   state.history.push({before:state.game,title,detail})
   state.game=next
   modal.close()
+  save()
   render()
 }
 function start(){
@@ -120,12 +217,16 @@ function start(){
   const game={players,goal:draft.goal,current:0}
   if(editing){
     const old=state.game
-    game.current=Math.max(0,players.findIndex(p=>p.id===old.players[old.current].id))
-    commit(game,'Game edited',players.map(p=>p.name+' '+fmt(p.score)).join(' · '))
+    game.current=draft.current
+    const notes=[]
+    if(old.goal!==game.goal) notes.push('Goal '+fmt(old.goal)+' → '+fmt(game.goal))
+    for(const p of old.players) if(!players.some(q=>q.id===p.id)) notes.push('Removed '+p.name)
+    commit(game,'Game edited',notes.concat(players.map(p=>p.name+' '+fmt(p.score))).join(' · '))
   }else{
     state.game=game
     state.history=[]
     state.draft=null
+    save()
     render()
   }
   window.scrollTo(0,0)
@@ -141,7 +242,7 @@ function board(){
     <div class="target">${icon('trophy')}Goal · ${fmt(goal)}</div></div>${rulesButton}</div>
   ${won?`<div class="win">${icon('trophy')}<h1>${leaders.map(p=>esc(p.name)).join(' & ')} ${leaders.length>1?'tie':'wins'}!</h1><p>${fmt(best)} points</p></div>`:''}
   <div class="board">
-    ${players.map((p,i)=>`<button class="player ${i===current&&!won?'current':''}" data-action="${won?'edit':'score'}" data-i="${i}" aria-label="${won?'Edit':'Score for'} ${esc(p.name)}, ${fmt(p.score)} points">
+    ${players.map((p,i)=>`<button class="player ${p.score>=1000000?'large-total':''} ${i===current&&!won?'current':''}" data-action="${won?'edit':'score'}" data-i="${i}" aria-label="${won?'Edit':'Score for'} ${esc(p.name)}, ${fmt(p.score)} points">
       ${die(i)}<span class="info"><span class="name"><span class="trim">${esc(p.name)}</span>${best>0&&p.score===best?icon('crown'):''}</span>
       <span class="track"><i style="background:${colors[i%8]};width:${Math.min(100,100*p.score/goal)}%"></i></span></span>
       <span class="display total">${fmt(p.score)}</span>${won?'':`<span class="plus">${icon('plus')}</span>`}</button>`).join('')}
@@ -176,7 +277,7 @@ function score(i){
   const p=state.game.players[i]
   const solo=leaders().length===1&&leaders()[0]===p
   sheet('Score for '+p.name,`
-    <div class="money"><input aria-label="Turn points" inputmode="numeric" id="points" placeholder="0" maxlength="8" autocomplete="off"><button data-action="clear" aria-label="Clear points">${icon('back')}</button></div>
+    <div class="money"><input aria-label="Turn points" inputmode="numeric" id="points" placeholder="0" autocomplete="off"><button data-action="clear" aria-label="Clear points">${icon('back')}</button></div>
     <div class="chips">${[50,100,500,1000].map(n=>`<button data-action="plus" data-i="${n}">+${fmt(n)}</button>`).join('')}</div>
     <label>Draw card<select id="card">${['normal','300','400','500','1000','must','double','vengeance','skip'].map(k=>`<option value="${k}" ${k==='vengeance'&&solo?'disabled':''}>${cards[k][0]}${k==='vengeance'&&solo?' (leader must redraw)':''}</option>`).join('')}</select></label>
     <p id="hint"></p>
@@ -187,23 +288,30 @@ function score(i){
 }
 function amount(){
   const card=$('#card').value
-  const points=Number($('#points').value)
+  const points=$('#points').getAttribute('aria-invalid')==='true'?0:Number($('#points').value)
   return card==='skip'?0:card==='double'?points*2:points+(Number(card)||0)
 }
 function updateTurn(){
   const card=$('#card').value, skip=card==='skip', must=card==='must'
   const special=['double','vengeance'].includes(card)
   $('#hint').textContent=card==='vengeance'?'After a fill, subtract 2,500 from '+leaders().map(p=>p.name).join(', ')+' (minimum zero).':cards[card][1]
-  $('#keep').hidden=!special
+  const invalid=!skip && $('#points').getAttribute('aria-invalid')==='true'
+  const player=state.game.players[seat]
+  const loss=card==='vengeance'&&leaders().includes(player)?Math.min(2500,player.score):0
+  $('#keep').hidden=!special || player.score-loss+amount()>=state.game.goal
+  if(invalid) $('#hint').textContent='Enter a whole number from 0 to 99,999,999.'
   $('#points').disabled=skip
-  $('.chips').querySelectorAll('button').forEach(b=>b.disabled=skip)
+  $('.chips').querySelectorAll('button').forEach(b=>b.disabled=skip||invalid)
   $('.bust').hidden=skip||must
-  $('#bank').textContent=skip?'Skip turn':must&&!amount()?'Bank 0':'Bank '+fmt(amount())
-  $('#bank').disabled=!skip&&!must&&!Number($('#points').value)
+  $('#bank').textContent=invalid?'Bank':skip?'Skip turn':must&&!amount()?'Bank 0':'Bank '+fmt(amount())
+  $('#bank').disabled=invalid||!skip&&!must&&!Number($('#points').value)
 }
-function bank(bust){
+let lastCommit
+function bank(bust,event){
+  if(!modal.open || !modal.querySelector('#bank') || refresh(true))return
   const card=$('#card').value
   if(!bust&&$('#bank').disabled)return
+  if(event?.detail) lastCommit={time:performance.now(), x:event.clientX, y:event.clientY}
   const next=structuredClone(state.game),p=next.players[seat]
   const earned=bust?0:amount()
   const detail=[]
@@ -213,7 +321,7 @@ function bank(bust){
       const target=next.players.find(q=>q.id===leader.id)
       const loss=Math.min(2500,target.score)
       target.score-=loss
-      detail.push(target.name+' −'+fmt(loss))
+      if(loss) detail.push(target.name+' −'+fmt(loss))
     }
   }
   p.score+=earned
@@ -238,7 +346,7 @@ function rules(){
     <p><b>No Dice</b> · End your turn and discard any unbanked points.</p>
     <p><b>Must Bust</b> · Set aside every scoring die. After a fill, keep rolling without drawing. When you bust, bank the points earned.</p>
     <p><b>Double Trouble</b> · Complete two fills in a row to bank twice the turn’s points. You can continue safely.</p>
-    <p><b>Vengeance</b> · Redraw or complete a fill to bank your points and deduct 2,500 from each previous leader, down to zero. A sole leader must redraw. You can keep going after banking.</p></details>
+    <p><b>Vengeance</b> · Redraw or complete a fill to bank your points and deduct 2,500 from each previous leader, down to zero. All tied leaders lose points, even the player taking the turn. A sole leader must redraw. You can keep going after banking.</p></details>
     <details><summary>Using the scorekeeper</summary><p>Enter names in play order and copy any scores from paper. Tap any player to record their turn. The highlight moves to the next player when you bank or bust.</p><p>Enter a complete turn total or tap the point buttons to add rolls. Choose a card if you want its effect applied to the amount. For several bonuses, include earlier ones in the amount.</p><p>Use Undo for the most recent change, or Game → Edit game to adjust totals, players or the goal. This browser saves one game.</p></details>
     <a class="source" rel="noopener" target="_blank" href="https://lot.ahml.info/Fill_Or_Bust_Rules.pdf">Bowman Games · Full rules (PDF) ↗</a>`)
 }
@@ -249,6 +357,7 @@ function reset(keep){
   state=fresh()
   if(keep)state.draft={players:players.map(p=>({...p,score:''})),goal}
   modal.close()
+  save()
   render()
   window.scrollTo(0,0)
 }
@@ -257,6 +366,7 @@ function undo(){
   if(!item)return
   state.game=item.before
   modal.close()
+  save()
   render()
   toast('Undid '+item.title)
 }
@@ -313,19 +423,34 @@ const actions={
     setup()
     $(`[data-player="${draft.players.length-1}"]`).focus()
   },
-  remove(i){draft.players.splice(i,1);setup()},
-  goal(n){draft.goal=n;setup();if(!n)$('#custom').focus()},
+  remove(i){
+    draft.players.splice(i,1)
+    if(editing){
+      if(i<draft.current) draft.current--
+      if(draft.current===draft.players.length) draft.current=0
+    }
+    setup()
+  },
+  goal(n){
+    if(!n && customGoal) return $('#custom').focus()
+    customGoal=!n
+    if(!editing) draft.custom=customGoal
+    draft.goal=n
+    setup()
+    if(!n)$('#custom').focus()
+  },
   plus(n){
     const field=$('#points')
     field.value=Math.min(99999999,Number(field.value)+n)
     updateTurn()
   },
-  clear(){$('#points').value='';updateTurn()},
-  bust:()=>bank(true),
-  bank:()=>bank(false),
+  clear(){$('#points').value='';readNumber($('#points'));updateTurn()},
+  bust:(_,event)=>bank(true,event),
+  bank:(_,event)=>bank(false,event),
   edit(){
     editing=true
     draft=structuredClone(state.game)
+    customGoal=![5000,10000].includes(draft.goal)
     modal.close()
     document.body.classList.remove('active')
     setup()
@@ -360,7 +485,31 @@ document.addEventListener('click',e=>{
   const button=e.target.closest('button[data-action]')
   if(!button)return
   const op=button.dataset.action
-  actions[op](Number(button.dataset.i))
+  if(!modal.open && modal.contains(button))return
+  // Only suppress a second tap at the same spot as the dismissed sheet.
+  // Once a different control is used, even a fast next turn is intentional.
+  const previous=lastCommit
+  lastCommit=null
+  if(previous && !modal.open && e.detail && performance.now()-previous.time<320 &&
+      Math.hypot(e.clientX-previous.x,e.clientY-previous.y)<8) return
+  if(refresh(true))return
+  if(['remove','goal'].includes(op)){
+    const bad=app.querySelector('[aria-invalid=true]')
+    if(bad && !(op==='goal'&&bad.id==='custom') && !(op==='remove'&&bad.dataset.score===button.dataset.i))return bad.focus()
+  }
+  actions[op](Number(button.dataset.i),e)
   if(!editing&&['add','remove','goal'].includes(op))save()
 })
 render()
+
+// A mobile keyboard can shrink the visual viewport without changing CSS vh.
+function sizeSheet(){
+  if(!window.visualViewport)return
+  const {height,offsetTop}=window.visualViewport
+  modal.style.setProperty('--visible',Math.max(100,height-16)+'px')
+  modal.style.top=offsetTop+'px'
+  modal.style.bottom=Math.max(0,innerHeight-height-offsetTop)+'px'
+}
+window.visualViewport?.addEventListener('resize',sizeSheet)
+window.visualViewport?.addEventListener('scroll',sizeSheet)
+sizeSheet()
