@@ -16,6 +16,8 @@ const OVERHEAD_SKY_CSP = [
 const nextConfig = {
   async rewrites() {
     return [
+      // Unlisted Savor build. Keep the preview identifier out of the route manifest.
+      { source: "/savor/:preview", destination: "/savor/:preview/index.html" },
       { source: "/games/dart-score", destination: "/games/dart-score/index.html" },
       { source: "/games/overhead-sky", destination: "/games/overhead-sky/index.html" },
       { source: "/games/overhead-sky/api/:path*", destination: "/api/overhead-sky/:path*" },
@@ -23,6 +25,30 @@ const nextConfig = {
   },
   async headers() {
     return [
+      {
+        source: "/savor/:path*",
+        headers: [
+          { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive, nosnippet" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Permissions-Policy", value: "camera=(self), screen-wake-lock=(self)" },
+          {
+            key: "Content-Security-Policy",
+            value: [
+              "default-src 'self'",
+              "script-src 'self' 'wasm-unsafe-eval'",
+              "worker-src 'self' blob:",
+              "connect-src 'self' data: blob:",
+              "img-src 'self' data: blob:",
+              "style-src 'self' 'unsafe-inline'",
+              "base-uri 'none'",
+              "object-src 'none'",
+              "frame-ancestors 'none'",
+              "form-action 'none'",
+            ].join("; "),
+          },
+        ],
+      },
       // Unlisted static build from the dart-score project.
       {
         source: "/games/dart-score/:path*",
