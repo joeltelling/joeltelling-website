@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffda65">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<link rel="apple-touch-icon" href="/piprally/icon.png">
+<link rel="manifest" href="/piprally/site.webmanifest">
+<title>Pip Rally · Scorekeeper</title>
+<link rel="icon" href="/piprally/die.svg">
+<link rel="stylesheet" href="/piprally/style.css">
+<script defer src="/piprally/app.js"></script>
+</head>
+<body>
+<main>
+<header aria-label="Pip Rally Scorekeeper">
+<svg class="logo" viewBox="0 0 620 166" aria-hidden="true">
+<defs>
+  <path id="star" d="M0 -13Q1 -2 11 0Q1 2 0 13Q-2 2 -11 0Q-2 -2 0 -13Z" stroke-width="2.6" stroke-linejoin="round"/>
+  <g id="die" stroke-width="4" stroke-linejoin="round">
+    <path fill="#202039" d="M-46 -23Q-47 -34 -36 -38L1 -51Q8 -54 16 -50L44 -33Q51 -29 50 -20L47 20Q46 28 39 33L10 51Q2 55 -7 52L-39 39Q-47 35 -47 25Z" transform="translate(0 3)"/>
+    <path fill="#fffef5" d="M-46 -23Q-47 -34 -36 -38L1 -51Q8 -54 16 -50L44 -33Q51 -29 50 -20L47 20Q46 28 39 33L10 51Q2 55 -7 52L-39 39Q-47 35 -47 25Z"/>
+    <path fill="#d0c7eb" d="M5 51Q10 49 10 40L11 2Q10 -6 18 -11L43 -26Q50 -30 50 -20L47 20Q46 28 39 33L10 51Q8 52 5 51Z"/>
+    <path fill="#eeeafb" d="M-45 -26Q-45 -33 -35 -30L3 -13Q11 -10 11 -1L10 40Q10 55 -5 51L-38 38Q-46 35 -46 26Z"/>
+    <path fill="#fffef9" stroke="none" d="M-43 -24Q-43 -31 -36 -28L2 -11Q9 -8 9 0L8 36Q8 44 1 42L-35 28Q-43 25 -43 17Z"/>
+    <g fill="currentColor" stroke="none">
+      <g transform="matrix(1 .43 0 1 -17 10)">
+        <ellipse cx="-15" cy="-15" rx="5.6" ry="6.4"/><ellipse cx="15" cy="15" rx="5.6" ry="6.4"/>
+        <ellipse cx="-15" cy="15" rx="5.6" ry="6.4"/><ellipse cx="15" cy="-15" rx="5.6" ry="6.4"/>
+        <ellipse rx="5.6" ry="6.4"/>
+      </g>
+      <g transform="matrix(1 .46 -1 .46 4 -32)">
+        <circle r="5.2" cx="-10" cy="-10"/><circle r="5.2" cx="10" cy="10"/>
+        <circle r="5.2" cx="10" cy="-10"/><circle r="5.2" cx="-10" cy="10"/>
+      </g>
+      <g transform="matrix(.76 -.46 -.05 1 30 12)"><ellipse rx="6.7" ry="7.2" cx="-11" cy="-16"/><ellipse rx="6.7" ry="7.2" cx="11" cy="16"/><ellipse rx="6.2" ry="6"/></g>
+    </g>
+  </g>
+  <g id="letters" text-anchor="middle" font-family="Lilita" font-size="90" letter-spacing="2">
+    <text x="200" y="107" textLength="137" lengthAdjust="spacingAndGlyphs" fill="#fffdf2">PIP</text>
+    <text x="397" y="107" textLength="221" lengthAdjust="spacingAndGlyphs" fill="#ff6458">RALLY</text>
+  </g>
+</defs>
+<g stroke="currentColor" fill="#fff8df" stroke-linecap="round">
+<use href="#star" transform="translate(115 22) scale(.83)"/>
+<use href="#star" transform="translate(39 133) scale(.66)"/>
+<use href="#star" transform="translate(514 126) scale(.75)"/>
+<use href="#star" transform="translate(575 16) scale(.66)"/>
+<g stroke-width="4.5" fill="none">
+<path d="M45 23L38 10 M29 34L15 27 M109 129L102 142 M541 24L543 9 M522 28L516 17 M595 121L607 130 M580 132L584 145"/>
+</g>
+<use href="#die" transform="translate(66 78) rotate(-17) scale(.86)"/>
+<g transform="translate(562 78) rotate(17) scale(-.83 .83)">
+  <use href="#die"/>
+  <path d="M-42 -23Q-42 -30 -36 -27L1 -10Q8 -7 8 0L7 36Q7 44 1 42L-35 28Q-42 25 -42 17Z" stroke="none" fill="#fffef9"/>
+  <ellipse transform="matrix(1 .43 0 1 -17 10)" rx="10" ry="11" fill="#ff6257" stroke-width="3"/>
+</g>
+</g>
+<g transform="rotate(-3 310 78) translate(-3 -3) skewX(-6) translate(6 0)" stroke="currentColor" stroke-linejoin="round" paint-order="stroke fill">
+<use href="#letters" stroke-width="14" y="6"/>
+<use href="#letters" stroke-width="12"/>
+<use href="#letters" stroke-width="2"/>
+</g>
+<g text-anchor="middle" fill="currentColor">
+<text x="313" y="155" font-family="Nunito" font-weight="1000" letter-spacing="5" font-size="19">SCOREKEEPER</text>
+<path d="M132 147L189 145Q193 147 189 149Z M488 147L431 145Q427 147 431 149Z"/>
+</g>
+</svg>
+</header>
+<section id="app" class="paper"></section>
+<footer id="save"></footer>
+<nav><a href="/piprally/support">Support</a> · <a href="/piprally/privacy">Privacy</a></nav>
+</main>
+<dialog id="modal" aria-labelledby="modal-title"></dialog>
+<div id="notice" role="status" aria-live="polite"></div>
+</body>
+</html>

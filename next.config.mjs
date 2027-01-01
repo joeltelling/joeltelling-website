@@ -16,6 +16,9 @@ const OVERHEAD_SKY_CSP = [
 const nextConfig = {
   async rewrites() {
     return [
+      { source: "/piprally", destination: "/piprally/index.html" },
+      { source: "/piprally/support", destination: "/piprally/support.html" },
+      { source: "/piprally/privacy", destination: "/piprally/privacy.html" },
       // Keep unlisted scorekeeper links out of the public route manifest.
       { source: "/play/:preview", destination: "/play/:preview/index.html" },
       // Unlisted Savor build. Keep the preview identifier out of the route manifest.
@@ -27,6 +30,19 @@ const nextConfig = {
   },
   async headers() {
     return [
+      {
+        source: "/piprally/:path*",
+        headers: [
+          { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive, nosnippet" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Permissions-Policy", value: "screen-wake-lock=(self)" },
+          {
+            key: "Content-Security-Policy",
+            value: "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+          },
+        ],
+      },
       {
         source: "/play/:path*",
         headers: [

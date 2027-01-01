@@ -1,0 +1,9 @@
+{
+  "name":"Pip Rally Scorekeeper",
+  "short_name":"Pip Rally",
+  "start_url":"/piprally",
+  "display":"standalone",
+  "theme_color":"#ffda65",
+  "background_color":"#ffda65",
+  "icons":[{"src":"/piprally/icon.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]
+}
