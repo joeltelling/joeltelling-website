@@ -1,6 +1,6 @@
 // Refresh the standalone, device-local Savor preview from a sibling Savor checkout.
 // Run from the website root with "node scripts/sync-savor.mjs [path-to-savor]".
-// No user data, hosted credentials or API routes are copied.
+// No user data, hosted credentials or private API routes are copied.
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -13,6 +13,11 @@ const { build } = createRequire(join(source, "package.json"))("esbuild");
 execFileSync(process.execPath, ["scripts/reader.mjs"], { cwd: source });
 await mkdir(out, { recursive: true });
 
+// Share the restricted public Instagram reader with the hosted edition.
+await mkdir("savor-server", { recursive: true });
+for (const file of ["instagram.ts", "instagram-server.ts"]) {
+  await cp(join(source, "lib", file), join("savor-server", file));
+}
 const files = [
   "scan/reader.js", "scan/core.js", "scan/english.bin",
   "tomato.svg", "tomatoes.webp", "DejaVuSans.ttf", "DejaVuSerif-Bold.ttf",
