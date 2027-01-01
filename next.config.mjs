@@ -16,6 +16,8 @@ const OVERHEAD_SKY_CSP = [
 const nextConfig = {
   async rewrites() {
     return [
+      // Keep unlisted scorekeeper links out of the public route manifest.
+      { source: "/play/:preview", destination: "/play/:preview/index.html" },
       // Unlisted Savor build. Keep the preview identifier out of the route manifest.
       { source: "/savor/:preview", destination: "/savor/:preview/index.html" },
       { source: "/games/dart-score", destination: "/games/dart-score/index.html" },
@@ -25,6 +27,18 @@ const nextConfig = {
   },
   async headers() {
     return [
+      {
+        source: "/play/:path*",
+        headers: [
+          { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive, nosnippet" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          {
+            key: "Content-Security-Policy",
+            value: "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+          },
+        ],
+      },
       {
         source: "/savor/:path*",
         headers: [
