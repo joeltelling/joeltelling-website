@@ -79,6 +79,13 @@ const nextConfig = {
           },
         ],
       },
+      {
+        source: "/savor/:preview/save-to-savor.shortcut",
+        headers: [
+          { key: "Content-Type", value: "application/octet-stream" },
+          { key: "Content-Disposition", value: 'attachment; filename="Save to Savor.shortcut"' },
+        ],
+      },
       // Unlisted static build from the dart-score project.
       {
         source: "/games/dart-score/:path*",

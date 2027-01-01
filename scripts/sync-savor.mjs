@@ -43,6 +43,10 @@ await writeFile(join(out,"licenses.txt"), (await Promise.all(licenses.map(file =
 // Load the scanner and PDF fonts only when used. Set the local storage mode
 // before loading the React module, which reads this map at initialization.
 const assets = Object.fromEntries(files.map(path=>["/"+path,prefix+"/"+path]));
+// The signed shortcut opens this specific recipe box. Keep it exclusive to this build.
+const shortcut = "save-to-savor.shortcut";
+await readFile(join(out, shortcut));
+assets["/" + shortcut] = prefix + "/" + shortcut;
 await writeFile(join(out,"assets.js"), "window.savorAssets="+JSON.stringify(assets)+";\n");
 await build({
   absWorkingDir: source,
