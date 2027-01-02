@@ -1,4 +1,6 @@
 node_modules/
+# PriceCheck's Expo export keeps package images under assets/node_modules/.
+!public/games/pricecheck/play/assets/node_modules/
 .next/
 .env*.local
 out/

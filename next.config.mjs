@@ -12,6 +12,32 @@ const OVERHEAD_SKY_CSP = [
   "form-action 'none'",
 ].join("; ");
 
+// PriceCheck (public, listed on /games): the Compare Deals calculator, a static
+// Expo web export copied into public/games/pricecheck/play by
+// `node scripts/sync-pricecheck.mjs`, which also checks the inline-script hash
+// below still matches the build. No network calls, no keys; state stays in
+// the visitor's browser.
+const PRICECHECK_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'sha256-67fhrP0+BkBqmgGGXTtgiVO/9EQs3QruYNU/7fnRkI8='",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "frame-ancestors 'self'",
+  "base-uri 'self'",
+  "form-action 'none'",
+].join("; ");
+const PRICECHECK_PAGES = ["compare", "scan", "photo", "manual", "results"];
+// The CSP goes on the app's own pages only, so unknown paths under /play get
+// the site's normal 404 page (whose inline scripts this CSP would block).
+const PRICECHECK_PAGE_PATTERN = [
+  ...PRICECHECK_PAGES,
+  ...["index", ...PRICECHECK_PAGES].map((page) => `${page}\\.html`),
+].join("|");
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   async rewrites() {
@@ -26,6 +52,11 @@ const nextConfig = {
       { source: "/games/dart-score", destination: "/games/dart-score/index.html" },
       { source: "/games/overhead-sky", destination: "/games/overhead-sky/index.html" },
       { source: "/games/overhead-sky/api/:path*", destination: "/api/overhead-sky/:path*" },
+      { source: "/games/pricecheck/play", destination: "/games/pricecheck/play/index.html" },
+      ...PRICECHECK_PAGES.map((page) => ({
+        source: `/games/pricecheck/play/${page}`,
+        destination: `/games/pricecheck/play/${page}.html`,
+      })),
     ];
   },
   async headers() {
@@ -109,6 +140,23 @@ const nextConfig = {
           { key: "Referrer-Policy", value: "no-referrer" },
           { key: "Permissions-Policy", value: "geolocation=(self), fullscreen=(self), screen-wake-lock=(self)" },
         ],
+      },
+      ...["/games/pricecheck/play", `/games/pricecheck/play/:page(${PRICECHECK_PAGE_PATTERN})`].map((source) => ({
+        source,
+        headers: [{ key: "Content-Security-Policy", value: PRICECHECK_CSP }],
+      })),
+      {
+        source: "/games/pricecheck/play/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+        ],
+      },
+      {
+        // File names carry a content hash, so they never change.
+        source: "/games/pricecheck/play/_expo/static/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
       },
     ];
   },

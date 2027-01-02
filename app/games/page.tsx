@@ -49,6 +49,14 @@ const games = [
     tags: ["Rhythm", "Platformer", "Browser"],
     accent: "border-accent-purple/30 from-accent-purple/15",
   },
+  {
+    slug: "pricecheck",
+    name: "PriceCheck",
+    tagline: "Which one is the better deal? 3 for $5 vs $1.89 each, or a 12-pack of cans vs a 2-liter. Price per ounce, per item or per pack.",
+    tags: ["Calculator", "Touch", "Shopping"],
+    accent: "border-accent-green/30 from-accent-green/15",
+    cta: "Open",
+  },
 ];
 
 export default function GamesPage() {
@@ -92,7 +100,7 @@ export default function GamesPage() {
                   </span>
                 ))}
                 <span className="ml-auto inline-flex items-center rounded-lg bg-accent-blue px-4 py-2 text-xs font-semibold text-white">
-                  Play
+                  {g.cta ?? "Play"}
                 </span>
               </div>
             </Link>
