@@ -47,6 +47,7 @@ const assets = Object.fromEntries(files.map(path=>["/"+path,prefix+"/"+path]));
 const shortcut = "save-to-savor.shortcut";
 await readFile(join(out, shortcut));
 assets["/" + shortcut] = prefix + "/" + shortcut;
+assets.scanAI = "/api/savor-scan";
 await writeFile(join(out,"assets.js"), "window.savorAssets="+JSON.stringify(assets)+";\n");
 await build({
   absWorkingDir: source,
